@@ -2568,6 +2568,10 @@ body { background: var(--app-bg); }
 .auth-panel .mantine-Title-root { margin-bottom: 6px; font-size: clamp(1.8rem, 5vw, 2.4rem); }
 .auth-panel .mantine-InputWrapper-description { margin-top: 5px; }
 .calendar-widget { max-width: 100%; }
+.timeline-filters { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--mantine-spacing-md); align-items: end; }
+.timeline-filters-with-sort { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.timeline-filters > * { min-width: 0; width: 100%; max-width: none; }
+.timeline-filters .mantine-Input-input { width: 100%; }
 .dashboard-timeline-card, .future-moment-card, .gift-card, .monthly-plan-card { min-width: 0; }
 .mantine-Button-root, .mantine-ActionIcon-root, .app-nav-links a, .app-nav-links button { touch-action: manipulation; }
 .mantine-Button-root:active, .mantine-ActionIcon-root:active { transform: translateY(1px); }
@@ -2579,9 +2583,11 @@ body { background: var(--app-bg); }
   .mantine-ActionIcon-root { min-width: 44px; min-height: 44px; }
   .timeline-event-modal-close { top: max(14px, env(safe-area-inset-top)); right: max(14px, env(safe-area-inset-right)); }
   .mantine-Tabs-list { flex-wrap: wrap; }
-  .timeline-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .timeline-filters > :last-child:nth-child(3) { grid-column: 1 / -1; }
-  .timeline-filters-private > * { width: 100%; max-width: none; min-width: 0; }
+  .timeline-filters-with-sort { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .timeline-filters-with-sort > .timeline-filter-sort { grid-column: 1 / -1; }
+}
+@media (max-width: 360px) {
+  .timeline-filters, .timeline-filters-with-sort { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 800px) {
   .app-nav-primary { display: none; }
