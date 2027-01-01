@@ -17,7 +17,7 @@ import { ArrowLeft, Check, Clock3, Heart, RefreshCcw, ShieldCheck, SkipForward, 
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import Counter from '../components/ui/Counter'
-import { fetchTimeline, getUserTimelineTree } from '../lib/timeline/queries'
+import { fetchTimeline, getUserTimelineContext } from '../lib/timeline/queries'
 import {
 	createTimelineMemoryCards,
 	durationOptions,
@@ -200,7 +200,7 @@ export function TruthOrDarePage() {
 
 		void (async () => {
 			try {
-				const tree = await getUserTimelineTree()
+				const tree = await getUserTimelineContext()
 				if (!tree || !tree.root.name.trim()) {
 					if (active) {
 						setCoupleIdentityError(true)

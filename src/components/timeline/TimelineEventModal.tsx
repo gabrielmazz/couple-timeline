@@ -42,11 +42,13 @@ function EventModalPhoto({
 	className = '',
 	priority = false,
 	src,
+	onImageError,
 }: {
 	alt: string
 	className?: string
 	priority?: boolean
 	src: string
+	onImageError?: (src: string) => void
 }) {
 	const [imageState, setImageState] = useState({ failed: false, loaded: false, src })
 	const loaded = imageState.src === src && imageState.loaded
@@ -70,7 +72,10 @@ function EventModalPhoto({
 					fetchPriority={priority ? 'high' : 'auto'}
 					decoding="async"
 					onLoad={() => setImageState({ failed: false, loaded: true, src })}
-					onError={() => setImageState({ failed: true, loaded: false, src })}
+					onError={() => {
+						setImageState({ failed: true, loaded: false, src })
+						onImageError?.(src)
+					}}
 				/>
 			)}
 		</div>
@@ -146,12 +151,14 @@ export function TimelineEventModal({
 }) {
 	const navigate = useNavigate()
 	const isMobile = useMediaQuery('(max-width: 760px)', false, { getInitialValueInEffect: false })
+	const useStaticDetail = useMediaQuery('(max-width: 760px), (hover: none), (pointer: coarse), (prefers-reduced-motion: reduce)', false, { getInitialValueInEffect: false })
 	const [deleting, setDeleting] = useState(false)
 	const [embla, setEmbla] = useState<EmblaCarouselType | null>(null)
+	const [heroFailures, setHeroFailures] = useState<{ eventId: string; sources: string[] } | null>(null)
 	const photoSlides = event?.photos.filter((photo) => photo.signedUrl) ?? []
 
 	useEffect(() => {
-		if (isMobile || !opened || photoSlides.length < 2 || !embla) {
+		if (useStaticDetail || !opened || photoSlides.length < 2 || !embla) {
 			return undefined
 		}
 
@@ -160,13 +167,19 @@ export function TimelineEventModal({
 		}, 4200)
 
 		return () => window.clearInterval(autoplay)
-	}, [embla, isMobile, opened, photoSlides.length])
+	}, [embla, useStaticDetail, opened, photoSlides.length])
 
 	if (!event) {
 		return null
 	}
 
 	const activeEvent = event
+	// Keep the card cover during gallery loading; if the signed URL fails,
+	// try a fresh gallery URL, including when there is only one photo.
+	const failedSources = heroFailures?.eventId === activeEvent.id ? heroFailures.sources : []
+	const candidates = [activeEvent.coverUrl, ...photoSlides.map(photo => photo.signedUrl)].filter((url): url is string => Boolean(url))
+	const heroSrc = candidates.find(url => !failedSources.includes(url)) ?? failedSources.at(-1) ?? null
+	const heroFailed = heroSrc !== null && failedSources.includes(heroSrc)
 
 	function confirmDelete() {
 		const eventId = activeEvent.id
@@ -185,11 +198,11 @@ export function TimelineEventModal({
 				setDeleting(true)
 
 				try {
-					await deleteTimelineEvent(eventId)
+					const { cleanupPending } = await deleteTimelineEvent(eventId)
 					notifications.show({
-						color: 'green',
+						color: cleanupPending ? 'yellow' : 'green',
 						title: 'Evento excluído',
-						message: 'A timeline foi atualizada.',
+						message: cleanupPending ? 'A timeline foi atualizada. Alguns arquivos ainda aguardam limpeza.' : 'A timeline foi atualizada.',
 					})
 					onClose()
 					onDeleted()
@@ -217,11 +230,12 @@ export function TimelineEventModal({
 			padding={0}
 			withCloseButton={false}
 			classNames={{
-				content: 'timeline-event-modal-content',
+				content: `timeline-event-modal-content${useStaticDetail ? ' timeline-event-modal-content--stable' : ''}`,
 				body: 'timeline-event-modal-body',
 			}}
+			transitionProps={useStaticDetail ? { duration: 0 } : undefined}
 			styles={{
-				content: { background: 'transparent' },
+				content: { background: useStaticDetail ? 'var(--app-panel-solid)' : 'transparent' },
 				body: { padding: 0 },
 			}}
 		>
@@ -236,32 +250,27 @@ export function TimelineEventModal({
 						<X size={20} />
 					</ActionIcon>
 
-						{loadingPhotos ? (
+						{useStaticDetail && heroSrc ? (
+							<button
+								type="button"
+								className="timeline-event-photo-button timeline-event-photo-button--hero timeline-event-mobile-hero"
+								aria-label={`Ampliar imagem ${activeEvent.title}`}
+								disabled={heroFailed}
+								onClick={() => onPhotoPreview({ src: heroSrc, alt: activeEvent.title })}
+							>
+								<EventModalPhoto src={heroSrc} alt={activeEvent.title} priority onImageError={src => setHeroFailures(current => ({
+									eventId: activeEvent.id,
+									sources: [...new Set([...(current?.eventId === activeEvent.id ? current.sources : []), src])],
+								}))} />
+							</button>
+						) : loadingPhotos ? (
 							<Group className={activeEvent.coverUrl ? 'timeline-event-photo-loading' : undefined} justify="center" gap="sm" py="xl" role="status">
 								<Loader color="pink" size="sm" />
 								<Text size="sm" c="dimmed">
 									Carregando fotos do evento…
 								</Text>
 							</Group>
-						) : isMobile && photoSlides[0] ? (
-						<button
-							type="button"
-							className="timeline-event-photo-button timeline-event-photo-button--hero timeline-event-mobile-hero"
-							aria-label={`Ampliar imagem ${photoSlides[0].caption || activeEvent.title}`}
-							onClick={() =>
-								onPhotoPreview({
-									src: photoSlides[0].signedUrl!,
-									alt: photoSlides[0].caption || activeEvent.title,
-								})
-							}
-						>
-							<EventModalPhoto
-								src={photoSlides[0].signedUrl!}
-								alt={photoSlides[0].caption || activeEvent.title}
-								priority
-							/>
-						</button>
-					) : photoSlides.length > 1 ? (
+						) : photoSlides.length > 1 ? (
 						<Carousel
 							withIndicators
 							height={460}
@@ -312,13 +321,16 @@ export function TimelineEventModal({
 					) : null}
 
 						<Stack gap="lg" p={{ base: 'md', sm: 'xl' }}>
+							{loadingPhotos && useStaticDetail && heroSrc ? (
+								<Text size="sm" c="dimmed" role="status">Carregando demais fotos do evento…</Text>
+							) : null}
 							{photosError ? (
 								<Alert color="red" radius={8} title="Não foi possível carregar as fotos">
 									{photosError}
 								</Alert>
 							) : null}
 							<Stack gap="sm">
-							{isMobile ? (
+							{useStaticDetail ? (
 								<>
 									<Group gap="xs">
 										<Badge color="pink" variant="light" leftSection={<CalendarDays size={13} />}>
@@ -485,7 +497,7 @@ export function TimelineEventModal({
 							)}
 						</Stack>
 
-						{isMobile ? (
+						{useStaticDetail ? (
 							<>
 								<MobilePhotoGrid
 									eventTitle={activeEvent.title}

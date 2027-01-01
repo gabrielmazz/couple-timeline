@@ -32,10 +32,10 @@ import {
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { reload, sendEmailVerification } from 'firebase/auth'
 import { Link } from 'react-router-dom'
-import { useAppBackground } from '../components/layout/AppBackgroundContext'
+import { MonthOverview } from '../components/planning/MonthOverview'
 import { TimelineYearSelector, type TimelineSortOrder } from '../components/timeline/TimelineYearSelector'
 import { acceptInvite, createCouple, deleteChildTimeline, listPendingInvites, updateChildTimeline } from '../lib/timeline/actions'
-import { ensureProfile, fetchTimelineBackgroundImages, getUserTimelineTree } from '../lib/timeline/queries'
+import { ensureProfile, getUserTimelineTree } from '../lib/timeline/queries'
 import { getErrorMessage } from '../lib/utils'
 import { firebaseAuth } from '../lib/firebase/client'
 import type { CoupleRole, TimelineVisibility } from '../types/database'
@@ -167,7 +167,6 @@ function DashboardTimelineCard({
 }
 
 export function DashboardPage() {
-	const { loadCachedBackgroundImages } = useAppBackground()
 	const [tree, setTree] = useState<TimelineTree | null>(null)
 	const [loading, setLoading] = useState(true)
 	const [creating, setCreating] = useState(false)
@@ -228,16 +227,6 @@ export function DashboardPage() {
 		return () => window.clearTimeout(timer)
 	}, [loadTree])
 
-	useEffect(() => {
-		if (!tree) {
-			return
-		}
-
-		const cacheKey = `timeline-tree:${tree.root.id}`
-		const timelineIds = [tree.root.id, ...tree.children.map((timeline) => timeline.id)]
-
-		loadCachedBackgroundImages(cacheKey, () => fetchTimelineBackgroundImages(timelineIds))
-	}, [loadCachedBackgroundImages, tree])
 
 	const availableYears = useMemo(
 		() => Array.from(new Set((tree?.children ?? []).map((timeline) => getCreatedAtParts(timeline.created_at).year))).sort((a, b) => b - a),
@@ -424,6 +413,7 @@ export function DashboardPage() {
 					</Alert>
 				) : (
 					<Stack gap="lg">
+						<MonthOverview key={tree.root.id} tree={tree} />
 						{tree.children.length > 0 ? (
 							<TimelineYearSelector
 								years={availableYears}

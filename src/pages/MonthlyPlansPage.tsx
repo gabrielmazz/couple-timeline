@@ -1,3 +1,4 @@
+import { PageHero, PageState, PageError } from '../components/planning/PlanningUI'
 import {
   ActionIcon,
   Alert,
@@ -55,13 +56,11 @@ import {
 } from '../lib/plans/actions'
 import { fetchPlaceSuggestions } from '../lib/plans/api'
 import { pickInternalCoupleIdea } from '../lib/plans/ideaDeck'
-import { fetchMonthlyPlansPage, formatMonthLabel, getMonthStartIso, getNextMonthStart, getPreviousMonthStart } from '../lib/plans/queries'
+import { formatMonthLabel, getMonthStartIso, getNextMonthStart, getPreviousMonthStart, watchMonthlyPlans } from '../lib/plans/queries'
 import { useCurrentLocation } from '../lib/plans/useCurrentLocation'
 import { rankPlaceSuggestions } from '../lib/plans/ranking'
 import './monthly-plans.css'
-import { collection, onSnapshot, query, where } from 'firebase/firestore'
-import { firestore } from '../lib/firebase/client'
-import { getUserTimelineTree } from '../lib/timeline/queries'
+import { getUserTimelineContext } from '../lib/timeline/queries'
 import { getErrorMessage } from '../lib/utils'
 import type { CoupleMonthlyPlan, MonthlyPlanCategory, MonthlyPlanSource, MonthlyPlanStatus } from '../types/database'
 import { monthlyPlanCategories, monthlyPlanStatuses, type MonthlyPlanFormValues, type PlaceSuggestion, type SuggestionsResponse } from '../types/plans'
@@ -278,13 +277,14 @@ function MonthlyPlanCard({
         ) : (
           <Group justify="space-between" align="center">
             <Text size="sm" c="green">Vivido por vocês</Text>
+            <Button variant="subtle" color="pink" size="xs" onClick={() => onPlan(plan)}>Reabrir plano</Button>
             {plan.completed_event_id ? <Button component={Link} to={`/timeline/${plan.couple_id}`} variant="subtle" color="green" size="xs">Ver na timeline</Button> : null}
           </Group>
         )}
 
         {plan.status !== 'completed' ? (
-          <Button variant="subtle" color={plan.calendar_entry_id ? 'green' : 'gray'} size="xs" disabled={!plan.scheduled_date || Boolean(plan.calendar_entry_id)} leftSection={<CalendarDays size={14} />} onClick={() => onCalendar(plan)}>
-            {plan.calendar_entry_id ? 'Já está no Calendário' : plan.scheduled_date ? 'Adicionar ao Calendário' : 'Defina uma data para o Calendário'}
+          <Button variant="subtle" color={plan.calendar_entry_id ? 'green' : 'gray'} size="xs" disabled={!plan.scheduled_date} leftSection={<CalendarDays size={14} />} onClick={() => onCalendar(plan)}>
+            {plan.calendar_entry_id ? 'Conferir vínculo no calendário' : plan.scheduled_date ? 'Adicionar ao Calendário' : 'Defina uma data para o Calendário'}
           </Button>
         ) : null}
       </Stack>
@@ -296,8 +296,9 @@ export function MonthlyPlansPage() {
   const { user } = useAuth()
   const navigate = useNavigate()
   const [coupleId, setCoupleId] = useState<string | null>(null)
-  const [plans, setPlans] = useState<CoupleMonthlyPlan[]>([])
+  const [snapshotPlans, setPlans] = useState<CoupleMonthlyPlan[]>([])
   const [selectedMonth, setSelectedMonth] = useState(getMonthStartIso())
+  const plans = useMemo(() => snapshotPlans.filter(plan => plan.month_start === selectedMonth), [snapshotPlans, selectedMonth])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -306,7 +307,7 @@ export function MonthlyPlansPage() {
   const [savingPlaceId, setSavingPlaceId] = useState<string | null>(null)
   const savingRef = useRef(false)
   const placeSavingRef = useRef(false)
-  const loadVersion = useRef(0)
+  const [loadVersion, setLoadVersion] = useState(0)
   const [formOpened, setFormOpened] = useState(false)
   const [editingPlan, setEditingPlan] = useState<CoupleMonthlyPlan | null>(null)
   const [formSource, setFormSource] = useState<MonthlyPlanSource>('manual')
@@ -335,39 +336,42 @@ export function MonthlyPlansPage() {
     },
   })
 
-  const load = useCallback(async (showLoader = true) => {
-    const version = ++loadVersion.current
-    if (showLoader) setLoading(true)
+  const load = useCallback(() => {
+    setLoading(true)
     setError(null)
-
-    try {
-      const tree = await getUserTimelineTree()
-      if (!tree) throw new Error('Crie uma timeline ou vincule seu par antes de planejar o mês.')
-
-      const pageData = await fetchMonthlyPlansPage(tree.root.id, selectedMonth)
-      if (version !== loadVersion.current) return
-      setCoupleId(tree.root.id)
-      setPlans(pageData.plans)
-    } catch (loadError) {
-      if (version === loadVersion.current) setError(getErrorMessage(loadError, 'Não foi possível carregar os planos deste mês.'))
-    } finally {
-      if (version === loadVersion.current) setLoading(false)
-    }
-  }, [selectedMonth])
+    setLoadVersion(version => version + 1)
+  }, [])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void load()
-    }, 0)
-
-    return () => { window.clearTimeout(timer); loadVersion.current += 1 }
-  }, [load])
+    let active = true
+    void getUserTimelineContext().then(tree => {
+      if (!active) return
+      if (!tree) throw new Error('Crie uma timeline ou vincule seu par antes de planejar o mês.')
+      setCoupleId(tree.root.id)
+    }).catch(loadError => {
+      if (!active) return
+      setCoupleId(null)
+      setError(getErrorMessage(loadError, 'Não foi possível carregar os planos deste mês.'))
+      setLoading(false)
+    })
+    return () => { active = false }
+  }, [loadVersion])
 
   useEffect(() => {
     if (!coupleId) return
-
-    return onSnapshot(query(collection(firestore, 'couple_monthly_plans'), where('couple_id', '==', coupleId)), () => void load(false), () => setError('Não foi possível atualizar os planos em tempo real. Tente recarregar a página.'))
-  }, [coupleId, load])
+    let active = true
+    const unsubscribe = watchMonthlyPlans(coupleId, selectedMonth, nextPlans => {
+      if (!active) return
+      setPlans(nextPlans)
+      setLoading(false)
+      setError(null)
+    }, () => {
+      if (!active) return
+      setError('Não foi possível atualizar os planos em tempo real. Tente recarregar a página.')
+      setLoading(false)
+    })
+    return () => { active = false; unsubscribe() }
+  }, [coupleId, selectedMonth, loadVersion])
 
   const statusCounts = useMemo(
     () => ({
@@ -439,6 +443,7 @@ export function MonthlyPlansPage() {
 
   async function handleSave(values: MonthlyPlanFormValues) {
     if (!coupleId || savingRef.current) return
+    if (editingPlan?.calendar_entry_id && !values.scheduledDate && !window.confirm('Remover a data desvincula o compromisso, mas ele continuará no calendário. Continuar?')) return
     savingRef.current = true
     setSaving(true)
 
@@ -456,12 +461,15 @@ export function MonthlyPlansPage() {
         : { source: editingPlan ? 'manual' as const : formSource }
       const input = { coupleId, monthStart: selectedMonth, ...values, ...metadata }
 
-      if (editingPlan) await updateMonthlyPlan(editingPlan.id, input)
-      else await createMonthlyPlan(input)
+      if (editingPlan) {
+        if (plans.find(item => item.id === editingPlan.id)?.updated_at !== editingPlan.updated_at) {
+          throw new Error('Este plano mudou em outra sessão. Copie suas alterações e reabra a edição para revisar a versão mais recente.')
+        }
+        await updateMonthlyPlan(editingPlan.id, input, editingPlan.updated_at)
+      } else await createMonthlyPlan(input)
 
       notifications.show({ color: 'green', title: editingPlan ? 'Plano atualizado' : 'Plano adicionado', message: 'A mudança já está compartilhada com seu par.' })
       setFormOpened(false)
-      await load(false)
     } catch (saveError) {
       notifications.show({ color: 'red', title: 'Não foi possível salvar', message: getErrorMessage(saveError) })
     } finally {
@@ -478,7 +486,6 @@ export function MonthlyPlansPage() {
       await deleteMonthlyPlan(deletingPlan.id, coupleId)
       setDeletingPlan(null)
       notifications.show({ color: 'green', title: 'Plano removido', message: 'Ele não aparece mais para o casal.' })
-      await load(false)
     } catch (deleteError) {
       notifications.show({ color: 'red', title: 'Não foi possível excluir', message: getErrorMessage(deleteError).includes('permissions') ? 'Não foi possível confirmar seu acesso ao plano. Atualize a página e confira se você está na conta vinculada ao casal.' : getErrorMessage(deleteError) })
     } finally {
@@ -491,19 +498,17 @@ export function MonthlyPlansPage() {
     if (!coupleId) return
     try {
       await updateMonthlyPlanStatus(plan.id, coupleId, 'planned')
-      notifications.show({ color: 'pink', title: 'Plano reservado para este mês', message: 'Agora falta só escolher o melhor momento.' })
-      await load(false)
+      notifications.show({ color: 'pink', title: plan.status === 'completed' ? 'Plano reaberto' : 'Plano reservado para este mês', message: plan.status === 'completed' ? 'A memória já criada foi preservada.' : 'Agora falta só escolher o melhor momento.' })
     } catch (planError) {
       notifications.show({ color: 'red', title: 'Não foi possível planejar', message: getErrorMessage(planError) })
     }
   }
 
   async function handleCalendar(plan: CoupleMonthlyPlan) {
-    if (plan.calendar_entry_id) return
+    if (!plan.scheduled_date) return
     try {
       await addMonthlyPlanToCalendar(plan.id)
-      notifications.show({ color: 'green', title: 'Adicionado ao Calendário', message: 'A data agora também aparece na agenda do casal.' })
-      await load(false)
+      notifications.show({ color: 'green', title: 'Vínculo confirmado', message: 'O plano e a agenda do casal estão sincronizados.' })
     } catch (calendarError) {
       notifications.show({ color: 'red', title: 'Não foi possível adicionar ao Calendário', message: getErrorMessage(calendarError) })
     }
@@ -513,12 +518,11 @@ export function MonthlyPlansPage() {
     if (!completionPlan) return
     setCompletionLoading(true)
     try {
-      const eventId = await completeMonthlyPlan(completionPlan.id, createMemory)
+      const memory = await completeMonthlyPlan(completionPlan.id, createMemory)
       setCompletionPlan(null)
-      await load(false)
-      if (createMemory && eventId) {
-        notifications.show({ color: 'green', title: 'Plano virou memória', message: 'Agora vocês podem adicionar fotos e detalhes.' })
-        navigate(`/timeline/${completionPlan.couple_id}/eventos/${eventId}/editar`)
+      if (createMemory && memory) {
+        notifications.show({ color: 'green', title: memory.reused ? 'Memória preservada' : 'Plano virou memória', message: 'Agora vocês podem adicionar fotos e detalhes.' })
+        navigate(`/timeline/${memory.coupleId}/eventos/${memory.eventId}/editar`)
       } else {
         notifications.show({ color: 'green', title: 'Plano marcado como realizado', message: 'Mais uma história vivida por vocês.' })
       }
@@ -600,11 +604,9 @@ export function MonthlyPlansPage() {
     try {
       await createMonthlyPlan(buildMonthlyPlanFromSuggestion(coupleId, selectedMonth, place))
       notifications.show({ color: 'green', title: 'Lugar salvo nos planos', message: 'Seu par já poderá vê-lo na lista deste mês.' })
-      await load(false)
     } catch (saveError) {
       const message = getErrorMessage(saveError)
       notifications.show({ color: message.toLowerCase().includes('duplicate') ? 'yellow' : 'red', title: 'Lugar já salvo ou indisponível', message })
-      await load(false)
     } finally {
       placeSavingRef.current = false
       setSavingPlaceId(null)
@@ -623,10 +625,9 @@ export function MonthlyPlansPage() {
   if (error && plans.length === 0) {
     return (
       <Container size="lg" py="xl">
-        <Alert color="red" radius={8} title="Planos do mês indisponíveis">{error}</Alert>
+        <PageError title="Planos do mês indisponíveis" message={error} retry={() => void load()} />
         <Group mt="md">
           <Button component={Link} to="/dashboard" variant="light" color="pink">Voltar para árvores</Button>
-          <Button color="pink" onClick={() => void load()}>Tentar novamente</Button>
         </Group>
       </Container>
     )
@@ -635,28 +636,15 @@ export function MonthlyPlansPage() {
   return (
     <Container size="xl" py={{ base: 'lg', sm: 'xl' }} className="monthly-plans-page">
       <Stack gap="xl">
-        <Paper className="monthly-plans-hero glass-panel" radius={8} p={{ base: 'lg', sm: 'xl' }} withBorder>
-          <Group justify="space-between" align="flex-end" gap="xl">
-            <Stack gap="sm" maw={650}>
-              <Text className="monthly-plans-eyebrow" fw={800} tt="uppercase" size="xs">Pequenos planos, grandes histórias</Text>
-              <Title order={1}>O que vamos viver em {formatMonthLabel(selectedMonth)}?</Title>
-              <Text c="dimmed" size="lg">Uma lista compartilhada para sair do “qualquer dia” e escolher o próximo programa de vocês.</Text>
-            </Stack>
-            <Group gap="xs" wrap="wrap">
-              <Button variant="light" color="pink" leftSection={<Lightbulb size={16} />} onClick={() => openCreateForm()}>Adicionar ideia</Button>
-              <Button color="pink" leftSection={<Compass size={16} />} onClick={openDiscovery}>Encontrar lugares</Button>
-            </Group>
-          </Group>
-          <div className="monthly-plans-orbit" aria-hidden="true"><span /><span /><span /></div>
-        </Paper>
+        <PageHero eyebrow="Pequenos planos, grandes histórias" title={`O que vamos viver em ${formatMonthLabel(selectedMonth)}?`} description="Uma lista compartilhada para sair do “qualquer dia” e escolher o próximo programa de vocês." actions={<><Button variant="light" color="pink" leftSection={<Lightbulb size={16} />} onClick={() => openCreateForm()}>Adicionar ideia</Button><Button color="pink" leftSection={<Compass size={16} />} onClick={openDiscovery}>Encontrar lugares</Button></>} />
 
         <Group justify="space-between" align="center" gap="md" className="monthly-plans-month-nav">
-          <ActionIcon variant="light" color="pink" size="lg" aria-label="Mês anterior" onClick={() => setSelectedMonth(getPreviousMonthStart(selectedMonth))}><ArrowLeft size={17} /></ActionIcon>
+          <ActionIcon variant="light" color="pink" size="lg" aria-label="Mês anterior" onClick={() => { setLoading(true); setSelectedMonth(getPreviousMonthStart(selectedMonth)) }}><ArrowLeft size={17} /></ActionIcon>
           <Stack gap={0} align="center">
             <Text size="xs" c="dimmed" tt="uppercase" fw={800}>Planejamento compartilhado</Text>
             <Title order={2} size="h3">{formatMonthLabel(selectedMonth)}</Title>
           </Stack>
-          <ActionIcon variant="light" color="pink" size="lg" aria-label="Próximo mês" onClick={() => setSelectedMonth(getNextMonthStart(selectedMonth))}><ArrowRight size={17} /></ActionIcon>
+          <ActionIcon variant="light" color="pink" size="lg" aria-label="Próximo mês" onClick={() => { setLoading(true); setSelectedMonth(getNextMonthStart(selectedMonth)) }}><ArrowRight size={17} /></ActionIcon>
         </Group>
 
         {error ? <Alert color="yellow" radius={8} title="A lista pode estar desatualizada">{error}</Alert> : null}
@@ -692,18 +680,11 @@ export function MonthlyPlansPage() {
         ) : null}
 
         {plans.length === 0 ? (
-          <Card className="monthly-plans-empty glass-panel" radius={8} p={{ base: 'xl', sm: 56 }} withBorder>
-            <Stack align="center" gap="sm" ta="center">
-              <ThemeIcon color="pink" variant="light" size={56} radius="xl"><Heart size={25} /></ThemeIcon>
-              <Title order={2} size="h3">Este mês ainda está em branco</Title>
-              <Text c="dimmed" maw={470}>Adicionem uma ideia, sorteiem um programa ou encontrem lugares reais perto de vocês.</Text>
-              <Group justify="center" gap="xs"><Button color="pink" leftSection={<Plus size={16} />} onClick={() => openCreateForm()}>Adicionar primeira ideia</Button><Button variant="light" color="pink" leftSection={<Compass size={16} />} onClick={openDiscovery}>Encontrar lugares</Button></Group>
-            </Stack>
-          </Card>
+          <PageState icon={<Heart size={25} />} title="Este mês ainda está em branco" message="Adicionem uma ideia, sorteiem um programa ou encontrem lugares reais perto de vocês." action={<Group justify="center" gap="xs" className="couple-actions"><Button color="pink" leftSection={<Plus size={16} />} onClick={() => openCreateForm()}>Adicionar primeira ideia</Button><Button variant="light" color="pink" leftSection={<Compass size={16} />} onClick={openDiscovery}>Encontrar lugares</Button></Group>} />
         ) : (
           <div className="monthly-plans-layout">
             <Stack gap="xl">
-              {visiblePlans.length === 0 ? <Paper className="monthly-filter-empty" p="xl"><Text fw={700}>Nenhum plano encontrado</Text><Text size="sm" c="dimmed">Experimente outro termo ou filtro.</Text><Button variant="subtle" color="pink" onClick={() => { setSearch(''); setStatusFilter('all') }}>Limpar filtros</Button></Paper> : null}
+              {visiblePlans.length === 0 ? <PageState title="Nenhum plano encontrado" message="Experimente outro termo ou filtro." action={<Button variant="subtle" color="pink" onClick={() => { setSearch(''); setStatusFilter('all') }}>Limpar filtros</Button>} /> : null}
               {monthlyPlanStatuses.map((status) => {
                 const groupPlans = visiblePlans.filter((plan) => plan.status === status.value)
                 if (groupPlans.length === 0) return null
@@ -725,18 +706,18 @@ export function MonthlyPlansPage() {
             <Group grow align="flex-start"><Select label="Categoria" data={monthlyPlanCategories} allowDeselect={false} {...form.getInputProps('category')} /><TextInput label="Data do mês" type="date" {...form.getInputProps('scheduledDate')} /></Group>
             <TextInput label="Local" maxLength={120} placeholder="Parque, restaurante ou endereço" leftSection={<MapPin size={15} />} {...form.getInputProps('locationName')} />
             <Textarea maxLength={5000} label="Detalhes" placeholder="Anote horários, preferências ou uma combinação para vocês…" minRows={4} autosize {...form.getInputProps('description')} />
-            <Text size="xs" c="dimmed">O plano ficará visível para os dois e começará como uma ideia. A data pode ser escolhida depois.</Text>
+            <Text size="xs" c="dimmed">{editingPlan?.calendar_entry_id ? 'O compromisso vinculado receberá as alterações de data, título, detalhes e local.' : 'O plano ficará visível para os dois. A data pode ser escolhida depois.'}</Text>
             <Group justify="flex-end" mt="sm"><Button variant="subtle" color="gray" onClick={() => setFormOpened(false)}>Cancelar</Button><Button type="submit" color="pink" loading={saving}>{editingPlan ? 'Salvar alterações' : 'Salvar ideia'}</Button></Group>
           </Stack>
         </form>
       </Modal>
 
       <Modal opened={Boolean(deletingPlan)} onClose={() => setDeletingPlan(null)} title="Excluir plano" centered>
-        <Stack gap="md"><Text>Excluir <strong>{deletingPlan?.title}</strong>? Essa ação não pode ser desfeita.</Text><Group justify="flex-end"><Button variant="subtle" color="gray" onClick={() => setDeletingPlan(null)}>Cancelar</Button><Button color="red" loading={saving} onClick={() => void handleDelete()}>Excluir plano</Button></Group></Stack>
+        <Stack gap="md"><Text>Excluir <strong>{deletingPlan?.title}</strong>? Essa ação não pode ser desfeita. {deletingPlan?.calendar_entry_id ? 'O compromisso será desvinculado e permanecerá no calendário. ' : ''}Qualquer memória já registrada permanecerá na timeline.</Text><Group justify="flex-end"><Button variant="subtle" color="gray" onClick={() => setDeletingPlan(null)}>Cancelar</Button><Button color="red" loading={saving} onClick={() => void handleDelete()}>Excluir plano</Button></Group></Stack>
       </Modal>
 
       <Modal opened={Boolean(completionPlan)} onClose={() => setCompletionPlan(null)} title="Criar uma memória na Timeline?" centered>
-        <Stack gap="md"><Text>Vocês viveram <strong>{completionPlan?.title}</strong>. Querem registrar esse momento na Timeline para adicionar fotos depois?</Text><Group justify="flex-end" wrap="wrap"><Button variant="subtle" color="gray" loading={completionLoading} onClick={() => void handleComplete(false)}>Apenas concluir</Button><Button color="pink" loading={completionLoading} leftSection={<Heart size={15} />} onClick={() => void handleComplete(true)}>Concluir e criar memória</Button></Group></Stack>
+        <Stack gap="md"><Text>Vocês viveram <strong>{completionPlan?.title}</strong>. {completionPlan?.completed_event_id ? ' A memória já vinculada será reutilizada se ainda existir.' : ' Querem registrar esse momento na Timeline para adicionar fotos depois?'}</Text><Group justify="flex-end" wrap="wrap"><Button variant="subtle" color="gray" loading={completionLoading} onClick={() => void handleComplete(false)}>Apenas concluir</Button><Button color="pink" loading={completionLoading} leftSection={<Heart size={15} />} onClick={() => void handleComplete(true)}>{completionPlan?.completed_event_id ? 'Concluir e abrir memória' : 'Concluir e criar memória'}</Button></Group></Stack>
       </Modal>
 
       <Modal opened={discoverOpened} onClose={() => { setDiscoverOpened(false); discoverAbortRef.current?.abort(); setDiscoverLoading(false); }} title="Encontrar um programa para vocês" centered size="xl">

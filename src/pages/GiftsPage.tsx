@@ -1,6 +1,6 @@
+import { PageHero, PageState, PageError } from '../components/planning/PlanningUI'
 import {
   ActionIcon,
-  Alert,
   Badge,
   Button,
   Card,
@@ -47,7 +47,8 @@ import {
   updateGiftStatus,
   type GiftInput,
 } from '../lib/gifts/actions'
-import { getGiftPageData, type GiftPageData } from '../lib/gifts/queries'
+import { getGiftPageData, watchGifts, type GiftPageData, type GiftPageItem } from '../lib/gifts/queries'
+import { useAuth } from '../components/auth/auth-context'
 import { formatDate, getErrorMessage } from '../lib/utils'
 import type { CoupleGift, GiftPriority, GiftStatus } from '../types/database'
 
@@ -142,13 +143,13 @@ function GiftCard({
   onDelete,
   onStatusChange,
 }: {
-  gift: CoupleGift
+  gift: GiftPageItem
   canEdit: boolean
   canMarkStatus: boolean
   isUpdating: boolean
-  onEdit: (gift: CoupleGift) => void
-  onDelete: (gift: CoupleGift) => void
-  onStatusChange: (gift: CoupleGift, status: GiftStatus) => void
+  onEdit: (gift: GiftPageItem) => void
+  onDelete: (gift: GiftPageItem) => void
+  onStatusChange: (gift: GiftPageItem, status: GiftStatus) => void
 }) {
   const priceRange = formatPriceRange(gift)
 
@@ -185,7 +186,7 @@ function GiftCard({
               </Badge>
               {gift.is_surprise ? (
                 <Badge color="orange" variant="light" leftSection={<Sparkles size={12} />}>
-                  Surpresa
+                  {gift.privateSurprise ? 'Surpresa privada' : 'Surpresa compartilhada'}
                 </Badge>
               ) : null}
             </Group>
@@ -257,7 +258,7 @@ function GiftCard({
               onClick={() => onStatusChange(gift, 'received')}
               loading={isUpdating}
             >
-              Marcar como recebido
+              {gift.privateSurprise ? 'Revelar após entregar' : 'Marcar como recebido'}
             </Button>
           ) : null}
         </Group>
@@ -267,12 +268,18 @@ function GiftCard({
 }
 
 export function GiftsPage() {
+  const { user } = useAuth()
+  return user ? <GiftsContent key={user.id} /> : null
+}
+
+function GiftsContent() {
   const [data, setData] = useState<GiftPageData | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [watchVersion, setWatchVersion] = useState(0)
   const [activeTab, setActiveTab] = useState('mine')
   const [modalOpened, setModalOpened] = useState(false)
-  const [editingGift, setEditingGift] = useState<CoupleGift | null>(null)
+  const [editingGift, setEditingGift] = useState<GiftPageItem | null>(null)
   const [saving, setSaving] = useState(false)
   const [updatingStatus, setUpdatingStatus] = useState<string | null>(null)
   const form = useForm<GiftFormValues>({
@@ -292,10 +299,12 @@ export function GiftsPage() {
     setError(null)
 
     try {
-      setData(await getGiftPageData())
+      const result = await getGiftPageData()
+      setData(result)
+      setWatchVersion(value => value + 1)
+      if (!result.tree) setLoading(false)
     } catch (loadError) {
       setError(getErrorMessage(loadError, 'Não foi possível carregar a lista de presentes.'))
-    } finally {
       setLoading(false)
     }
   }, [])
@@ -307,6 +316,17 @@ export function GiftsPage() {
 
   const currentUserId = data?.profile.id ?? null
   const coupleId = data?.tree?.root.id ?? null
+  useEffect(() => {
+    if (!coupleId || !currentUserId) return
+    return watchGifts(coupleId, currentUserId, gifts => {
+      setData(previous => previous && previous.profile.id === currentUserId && previous.tree?.root.id === coupleId ? { ...previous, gifts } : previous)
+      setLoading(false)
+      setError(null)
+    }, watchError => {
+      setError(getErrorMessage(watchError, 'Não foi possível sincronizar presentes.'))
+      setLoading(false)
+    })
+  }, [coupleId, currentUserId, watchVersion])
   const partnerId = data?.partner?.id ?? null
   const partnerName = data?.partner?.name || 'seu parceiro'
   const ownGifts = useMemo(
@@ -328,7 +348,7 @@ export function GiftsPage() {
     setModalOpened(true)
   }
 
-  function openEdit(gift: CoupleGift) {
+  function openEdit(gift: GiftPageItem) {
     setEditingGift(gift)
     form.setValues({
       title: gift.title,
@@ -347,7 +367,7 @@ export function GiftsPage() {
     setModalOpened(true)
   }
 
-  function confirmDelete(gift: CoupleGift) {
+  function confirmDelete(gift: GiftPageItem) {
     modals.openConfirmModal({
       title: 'Excluir presente',
       centered: true,
@@ -356,9 +376,8 @@ export function GiftsPage() {
       confirmProps: { color: 'red' },
       onConfirm: async () => {
         try {
-          await deleteGift(gift.id)
+          await deleteGift(gift.id, gift.privateSurprise)
           notifications.show({ color: 'green', title: 'Presente excluído', message: 'A lista foi atualizada.' })
-          await load()
         } catch (deleteError) {
           notifications.show({ color: 'red', title: 'Erro ao excluir', message: getErrorMessage(deleteError) })
         }
@@ -380,7 +399,7 @@ export function GiftsPage() {
 
       const input = toGiftInput(values, coupleId, editingGift?.recipient_id ?? activeRecipientId)
       if (editingGift) {
-        await updateGift({ ...input, giftId: editingGift.id })
+        await updateGift({ ...input, giftId: editingGift.id, privateSurprise: editingGift.privateSurprise })
       } else {
         await createGift(input)
       }
@@ -390,7 +409,6 @@ export function GiftsPage() {
         message: 'A lista do casal foi atualizada.',
       })
       setModalOpened(false)
-      await load()
     } catch (saveError) {
       notifications.show({ color: 'red', title: 'Não foi possível salvar', message: getErrorMessage(saveError) })
     } finally {
@@ -398,13 +416,25 @@ export function GiftsPage() {
     }
   }
 
-  async function handleStatusChange(gift: CoupleGift, status: GiftStatus) {
+  function requestStatusChange(gift: GiftPageItem, status: GiftStatus) {
+    if (gift.privateSurprise && status === 'received') {
+      modals.openConfirmModal({
+        title: 'Revelar presente?',
+        centered: true,
+        children: <Text size="sm">O presente será marcado como recebido e aparecerá na lista compartilhada. Confirme apenas se a entrega já aconteceu.</Text>,
+        labels: { confirm: 'Entreguei, revelar', cancel: 'Cancelar' },
+        confirmProps: { color: 'pink' },
+        onConfirm: () => { void handleStatusChange(gift, status) },
+      })
+    } else void handleStatusChange(gift, status)
+  }
+
+  async function handleStatusChange(gift: GiftPageItem, status: GiftStatus) {
     setUpdatingStatus(gift.id)
 
     try {
-      await updateGiftStatus({ giftId: gift.id, status })
+      await updateGiftStatus({ giftId: gift.id, status, privateSurprise: gift.privateSurprise })
       notifications.show({ color: 'green', title: 'Status atualizado', message: 'A lista foi atualizada.' })
-      await load()
     } catch (statusError) {
       notifications.show({ color: 'red', title: 'Não foi possível atualizar', message: getErrorMessage(statusError) })
     } finally {
@@ -425,10 +455,7 @@ export function GiftsPage() {
   if (error) {
     return (
       <Container size="lg" py="xl">
-        <Alert color="red" title="Erro ao carregar presentes">
-          {error}
-          <Button mt="sm" variant="light" color="red" onClick={() => void load()}>Tentar novamente</Button>
-        </Alert>
+        <PageError title="Erro ao carregar presentes" message={error} retry={() => void load()} />
       </Container>
     )
   }
@@ -436,14 +463,7 @@ export function GiftsPage() {
   if (!data?.tree || !coupleId) {
     return (
       <Container size="md" py={{ base: 'lg', sm: 'xl' }}>
-        <Alert color="pink" variant="light" title="Crie a timeline do casal primeiro">
-          <Stack gap="sm">
-            <Text>As listas de presentes ficam vinculadas à timeline principal do relacionamento.</Text>
-            <Button component={Link} to="/dashboard" color="pink" size="sm">
-              Ir para o dashboard
-            </Button>
-          </Stack>
-        </Alert>
+        <PageState icon={<Gift size={24} />} title="Crie a timeline do casal primeiro" message="As listas de presentes ficam vinculadas à timeline principal do relacionamento." action={<Button component={Link} to="/dashboard" color="pink" size="sm">Ir para o dashboard</Button>} />
       </Container>
     )
   }
@@ -451,24 +471,9 @@ export function GiftsPage() {
   const listLabel = activeListIsMine ? 'Sua lista' : `Lista de ${partnerName}`
 
   return (
-    <Container size="lg" py={{ base: 'lg', sm: 'xl' }}>
+    <Container className="gifts-page" size="lg" py={{ base: 'lg', sm: 'xl' }}>
       <Stack gap="xl">
-        <Group justify="space-between" align="flex-end" gap="md">
-          <Stack gap={5}>
-            <Text c="var(--palette-blush)" fw={800} tt="uppercase" size="xs">
-              Pequenos desejos
-            </Text>
-            <Title order={1}>Lista de presentes</Title>
-            <Text c="dimmed" maw={620}>
-              Guardem ideias para surpreender um ao outro nas próximas datas especiais.
-            </Text>
-          </Stack>
-          {activeRecipientId ? (
-            <Button color="pink" leftSection={<Plus size={17} />} onClick={openCreate}>
-              {activeListIsMine ? 'Adicionar para mim' : `Adicionar para ${partnerName}`}
-            </Button>
-          ) : null}
-        </Group>
+        <PageHero eyebrow="Pequenos desejos" title="Lista de presentes" description="Guardem ideias para surpreender um ao outro nas próximas datas especiais." actions={activeRecipientId ? <Button color="pink" leftSection={<Plus size={17} />} onClick={openCreate}>{activeListIsMine ? 'Adicionar para mim' : `Adicionar para ${partnerName}`}</Button> : undefined} />
 
         <Card className="glass-panel gifts-intro-card" radius={8} withBorder p={{ base: 'md', sm: 'lg' }}>
           <Group align="flex-start" gap="md" wrap="nowrap">
@@ -479,7 +484,7 @@ export function GiftsPage() {
               <Text fw={700}>As duas pessoas podem contribuir</Text>
               <Text size="sm" c="dimmed">
                 {data.partner
-                  ? 'Adicione desejos para você ou registre uma ideia que seu parceiro gostaria de ganhar. O modo surpresa não registra quem marcou o item.'
+                  ? 'Adicione desejos para você ou planeje uma surpresa para seu par. Novas surpresas privadas permanecem visíveis apenas para quem as criou até a entrega.'
                   : 'Vincule a outra pessoa no seu perfil para compartilhar as duas listas.'}
               </Text>
             </Stack>
@@ -519,33 +524,14 @@ export function GiftsPage() {
                       isUpdating={updatingStatus === gift.id}
                       onEdit={openEdit}
                       onDelete={confirmDelete}
-                      onStatusChange={handleStatusChange}
+                      onStatusChange={requestStatusChange}
                     />
                   ))}
                 </SimpleGrid>
               ) : (
-                <Card className="glass-panel gifts-empty-state" radius={8} withBorder p={{ base: 'xl', sm: 48 }}>
-                  <Stack align="center" gap="sm" ta="center">
-                    <ThemeIcon color="pink" variant="light" size={56} radius="xl">
-                      <Gift size={28} />
-                    </ThemeIcon>
-                    <Title order={3} size="h4">
-                      {activeListIsMine ? 'Sua lista está esperando ideias' : 'Ainda não há presentes aqui'}
-                    </Title>
-                    <Text size="sm" c="dimmed" maw={440}>
-                      {activeListIsMine
-                        ? 'Salve links, experiências e pequenas vontades para facilitar as próximas surpresas.'
-                        : data.partner
-                          ? `Ainda não há ideias de presentes para ${partnerName}.`
-                          : 'Quando a outra pessoa estiver vinculada, os presentes dela aparecerão aqui.'}
-                    </Text>
-                    {activeRecipientId ? (
-                      <Button color="pink" leftSection={<Plus size={16} />} onClick={openCreate}>
-                        {activeListIsMine ? 'Adicionar primeiro presente' : `Adicionar presente para ${partnerName}`}
-                      </Button>
-                    ) : null}
-                  </Stack>
-                </Card>
+                <PageState icon={<Gift size={28} />} title={activeListIsMine ? 'Sua lista está esperando ideias' : 'Ainda não há presentes aqui'}
+                  message={activeListIsMine ? 'Salve links, experiências e pequenas vontades para facilitar as próximas surpresas.' : data.partner ? `Ainda não há ideias de presentes para ${partnerName}.` : 'Quando a outra pessoa estiver vinculada, os presentes dela aparecerão aqui.'}
+                  action={activeRecipientId ? <Button color="pink" leftSection={<Plus size={16} />} onClick={openCreate}>{activeListIsMine ? 'Adicionar primeiro presente' : `Adicionar presente para ${partnerName}`}</Button> : undefined} />
               )}
             </Stack>
           </Tabs.Panel>
@@ -632,7 +618,7 @@ export function GiftsPage() {
             <SimpleGrid cols={{ base: 1, sm: 2 }}>
               <Select
                 label="Status"
-                data={Object.entries(statusLabels).map(([value, label]) => ({ value, label }))}
+                data={Object.entries(statusLabels).filter(([value]) => !(editingGift?.privateSurprise || (!editingGift && form.values.isSurprise)) || value !== 'received').map(([value, label]) => ({ value, label }))}
                 {...form.getInputProps('status')}
               />
               <DateInput
@@ -646,10 +632,15 @@ export function GiftsPage() {
               />
             </SimpleGrid>
             <Switch
-              label="Modo surpresa"
-              description="O sistema não registra quem marcou este item como comprado."
-              checked={form.values.isSurprise}
-              onChange={(event) => form.setFieldValue('isSurprise', event.currentTarget.checked)}
+              label="Surpresa privada"
+              description={editingGift ? (editingGift.privateSurprise ? 'Só você vê este presente. Use Revelar após entregar para compartilhá-lo.' : 'Os presentes compartilhados existentes continuam compartilhados.') : activeListIsMine ? 'Disponível apenas para presentes destinados ao seu par.' : 'Seu par não terá acesso enquanto você não confirmar a entrega.'}
+              disabled={Boolean(editingGift) || activeListIsMine}
+              checked={Boolean(editingGift?.privateSurprise || (!editingGift && !activeListIsMine && form.values.isSurprise))}
+              onChange={(event) => {
+                const checked = event.currentTarget.checked
+                form.setFieldValue('isSurprise', checked)
+                if (checked && form.values.status === 'received') form.setFieldValue('status', 'wanted')
+              }}
             />
             <Divider />
             <Group justify="flex-end">

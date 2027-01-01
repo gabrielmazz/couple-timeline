@@ -25,12 +25,17 @@ import { Notifications } from '@mantine/notifications'
 import { ContextMenuProvider } from 'mantine-contextmenu'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter } from 'react-router-dom'
+import { createBrowserRouter, RouterProvider } from 'react-router-dom'
 import App from './App'
 import { AuthProvider } from './components/auth/AuthProvider'
 import './index.css'
+import './lib/pwa'
+import { parseEventDateInput } from './lib/timeline/event-destinations'
 
 const routerBasename = import.meta.env.BASE_URL
+const router = createBrowserRouter([
+  { path: '*', element: <AuthProvider><App /></AuthProvider> },
+], { basename: routerBasename })
 
 const theme = createTheme({
   primaryColor: 'pink',
@@ -61,6 +66,9 @@ const theme = createTheme({
     DateInput: DateInput.extend({
       defaultProps: {
         radius: 'sm',
+        valueFormat: 'DD/MM/YYYY',
+        locale: 'pt-br',
+        dateParser: parseEventDateInput,
       },
     }),
     Dropzone: Dropzone.extend({
@@ -125,11 +133,7 @@ createRoot(document.getElementById('root')!).render(
       <ContextMenuProvider>
         <Notifications position="top-right" zIndex={5000} />
         <ModalsProvider>
-          <BrowserRouter basename={routerBasename}>
-            <AuthProvider>
-              <App />
-            </AuthProvider>
-          </BrowserRouter>
+          <RouterProvider router={router} />
         </ModalsProvider>
       </ContextMenuProvider>
     </MantineProvider>

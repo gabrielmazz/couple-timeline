@@ -1,3 +1,4 @@
+import { PageHero, PageState, PageError } from '../components/planning/PlanningUI'
 import {
   Alert,
   Badge,
@@ -35,7 +36,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { calendarEntryCategories, createCalendarEntry, deleteCalendarEntry, updateCalendarEntry } from '../lib/calendar/actions'
-import { fetchCalendarPage } from '../lib/calendar/queries'
+import { watchCalendarPage } from '../lib/calendar/queries'
 import { getAnnualDate, getCalendarEntryDate } from '../lib/calendar/recurrence'
 import { getErrorMessage } from '../lib/utils'
 import type { CalendarEntryCategory, CoupleCalendarEntry } from '../types/database'
@@ -304,33 +305,28 @@ export function CalendarPage() {
     initialValues: EMPTY_FORM,
     validate: {
       title: (value) => (value.trim().length < 2 ? 'Informe um título.' : value.trim().length > 120 ? 'Use até 120 caracteres.' : null),
-      description: (value) => (value.trim().length > 2000 ? 'Use até 2000 caracteres.' : null),
+      description: (value) => (value.trim().length > 5000 ? 'Use até 5000 caracteres.' : null),
       eventDate: (value) => (!value ? 'Informe uma data.' : null),
       eventTime: (value) => (value && !/^\d{2}:\d{2}$/.test(value) ? 'Informe um horário válido.' : null),
-      locationName: (value) => (value.trim().length > 120 ? 'Use até 120 caracteres.' : null),
+      locationName: (value) => (value.trim().length > 240 ? 'Use até 240 caracteres.' : null),
     },
   })
 
-  const loadCalendar = useCallback(async () => {
+  const [loadVersion, setLoadVersion] = useState(0)
+  const loadCalendar = useCallback(() => {
     setLoading(true)
     setError(null)
-
-    try {
-      setData(await fetchCalendarPage())
-    } catch (loadError) {
-      setError(getErrorMessage(loadError, 'Não foi possível carregar o calendário.'))
-    } finally {
-      setLoading(false)
-    }
+    setLoadVersion(version => version + 1)
   }, [])
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void loadCalendar()
-    }, 0)
-
-    return () => window.clearTimeout(timer)
-  }, [loadCalendar])
+  useEffect(() => watchCalendarPage(nextData => {
+    setData(nextData)
+    setLoading(false)
+    setError(null)
+  }, loadError => {
+    setError(getErrorMessage(loadError, 'Não foi possível carregar o calendário.'))
+    setLoading(false)
+  }), [loadVersion])
 
   const displayYear = Number(calendarDate.slice(0, 4))
   const displayItems = useMemo(() => (data ? getCalendarItems(data, displayYear) : []), [data, displayYear])
@@ -394,7 +390,10 @@ export function CalendarPage() {
 
     try {
       if (editingEntry) {
-        await updateCalendarEntry({ ...values, coupleId: data.couple.id, entryId: editingEntry.id })
+        if (data.entries.find(item => item.id === editingEntry.id)?.updated_at !== editingEntry.updated_at) {
+          throw new Error('Este compromisso mudou em outra sessão. Copie suas alterações e reabra a edição para revisar a versão mais recente.')
+        }
+        await updateCalendarEntry({ ...values, coupleId: data.couple.id, entryId: editingEntry.id }, editingEntry.updated_at)
       } else {
         await createCalendarEntry({ ...values, coupleId: data.couple.id })
       }
@@ -405,7 +404,6 @@ export function CalendarPage() {
         message: 'O calendário do casal já está com a nova informação.',
       })
       setModalOpened(false)
-      await loadCalendar()
     } catch (saveError) {
       notifications.show({
         color: 'red',
@@ -421,7 +419,7 @@ export function CalendarPage() {
     modals.openConfirmModal({
       title: 'Excluir compromisso',
       centered: true,
-      children: <Text size="sm">Este compromisso será removido do calendário do casal.</Text>,
+      children: <Text size="sm">Este compromisso será removido do calendário do casal. Se estiver associado a um plano mensal, o vínculo será removido, mas o plano e suas memórias permanecerão.</Text>,
       labels: { confirm: 'Excluir', cancel: 'Cancelar' },
       confirmProps: { color: 'red' },
       onConfirm: async () => {
@@ -432,8 +430,7 @@ export function CalendarPage() {
         try {
           await deleteCalendarEntry(data.couple.id, entry.id)
           notifications.show({ color: 'green', title: 'Compromisso excluído', message: 'O calendário foi atualizado.' })
-          await loadCalendar()
-        } catch (deleteError) {
+            } catch (deleteError) {
           notifications.show({ color: 'red', title: 'Erro ao excluir', message: getErrorMessage(deleteError) })
         }
       },
@@ -453,10 +450,7 @@ export function CalendarPage() {
   if (error && !data) {
     return (
       <Container size="lg" py="xl">
-        <Alert color="red" radius={8} title="Calendário indisponível">
-          {error}
-          <Button mt="sm" variant="light" color="red" onClick={() => void loadCalendar()}>Tentar novamente</Button>
-        </Alert>
+        <PageError title="Calendário indisponível" message={error} retry={() => void loadCalendar()} />
         <Button mt="md" component={Link} to="/dashboard" variant="light" color="pink">
           Voltar ao dashboard
         </Button>
@@ -471,22 +465,7 @@ export function CalendarPage() {
   return (
     <Container className="calendar-page" size="lg" py={{ base: 'lg', sm: 'xl' }}>
       <Stack gap="xl">
-        <Group justify="space-between" align="flex-end" gap="lg">
-          <Stack gap={5}>
-            <Text c="var(--palette-blush)" fw={800} tt="uppercase" size="xs">
-              O que vem pela frente
-            </Text>
-            <Title order={1}>Calendário do casal</Title>
-            <Text c="dimmed" maw={620}>
-              Datas importantes, planos e memórias reunidos no mesmo lugar.
-            </Text>
-          </Stack>
-          {data.canEdit ? (
-            <Button color="pink" leftSection={<Plus size={17} />} onClick={() => openCreate()}>
-              Adicionar data
-            </Button>
-          ) : null}
-        </Group>
+        <PageHero eyebrow="O que vem pela frente" title="Calendário do casal" description="Datas importantes, planos e memórias reunidos no mesmo lugar." actions={data.canEdit ? <Button color="pink" leftSection={<Plus size={17} />} onClick={() => openCreate()}>Adicionar data</Button> : undefined} />
 
         {error ? (
           <Alert color="yellow" radius={8} title="Algumas informações não foram atualizadas">
@@ -612,22 +591,7 @@ export function CalendarPage() {
                 ))}
               </Stack>
             ) : (
-              <Card className="calendar-empty-card" radius={8} p="xl" withBorder>
-                <Stack align="center" gap="sm" ta="center">
-                  <ThemeIcon size={44} radius="xl" color="pink" variant="light">
-                    <CalendarDays size={21} />
-                  </ThemeIcon>
-                  <Text fw={800}>Nada marcado para este dia</Text>
-                  <Text c="dimmed" size="sm" maw={300}>
-                    Use esta agenda para combinar o próximo passeio ou guardar uma data importante.
-                  </Text>
-                  {data.canEdit ? (
-                    <Button variant="subtle" color="pink" onClick={() => openCreate(selectedDate)}>
-                      Adicionar uma data
-                    </Button>
-                  ) : null}
-                </Stack>
-              </Card>
+              <PageState icon={<CalendarDays size={21} />} title="Nada marcado para este dia" message="Use esta agenda para combinar o próximo passeio ou guardar uma data importante." action={data.canEdit ? <Button variant="subtle" color="pink" onClick={() => openCreate(selectedDate)}>Adicionar uma data</Button> : undefined} />
             )}
           </Stack>
         </SimpleGrid>
@@ -744,6 +708,7 @@ export function CalendarPage() {
               maxRows={8}
               {...form.getInputProps('description')}
             />
+            {editingEntry && <Text size="xs" c="dimmed">Se estiver ligado a um plano mensal, a data, título, detalhes e local também serão atualizados no plano.</Text>}
             <Group justify="flex-end" mt="sm">
               <Button variant="subtle" color="gray" onClick={() => setModalOpened(false)}>
                 Cancelar

@@ -141,10 +141,12 @@ service cloud.firestore {
       allow delete: if owner(resource.data.couple_id);
     }
     match /timeline_events/{id} {
+      allow get: if signedIn() && resource == null;
       allow read: if canRead(resource.data.couple_id);
       allow create: if signedIn() && base(request.resource.data, id) && title(request.resource.data)
         && request.resource.data.created_by == request.auth.uid && member(request.resource.data.couple_id);
       allow update: if member(resource.data.couple_id) && member(request.resource.data.couple_id)
+        && rootId(resource.data.couple_id) == rootId(request.resource.data.couple_id)
         && unchanged(['id', 'created_by', 'created_at']) && base(request.resource.data, id) && title(request.resource.data);
       allow delete: if member(resource.data.couple_id);
     }
@@ -161,13 +163,78 @@ service cloud.firestore {
             && request.resource.data.storage_path.matches('^couples/' + getAfter(/databases/$(database)/documents/timeline_events/$(resource.data.event_id)).data.couple_id + '/events/' + resource.data.event_id + '/.+$')));
       allow delete: if member(event(resource.data.event_id).couple_id);
     }
+    // Coordinates are private, event-scoped metadata, not public timeline fields.
+    match /couple_memory_locations/{root}/events/{eventId} {
+      function eventRoot() {
+        let event = get(/databases/$(database)/documents/timeline_events/$(eventId)).data;
+        return rootId(event.couple_id);
+      }
+      function validLocation(data) {
+        let keys = ['event_id', 'latitude', 'longitude', 'updated_by', 'updated_at'];
+        return data.keys().hasAll(keys) && data.keys().hasOnly(keys)
+          && data.event_id == eventId
+          && data.latitude is number && data.latitude >= -90 && data.latitude <= 90
+          && data.longitude is number && data.longitude >= -180 && data.longitude <= 180
+          && data.updated_by == request.auth.uid && data.updated_at == request.time;
+      }
+      allow read: if memberRoot(root);
+      allow create, update: if memberRoot(root) && eventRoot() == root && validLocation(request.resource.data);
+      allow delete: if memberRoot(root);
+    }
+    // Favorites are private shared metadata even for a public timeline.
+    match /couple_memory_favorites/{root}/photos/{photoId} {
+      function photoRoot() {
+        let photo = get(/databases/$(database)/documents/timeline_photos/$(photoId)).data;
+        let event = get(/databases/$(database)/documents/timeline_events/$(photo.event_id)).data;
+        return rootId(event.couple_id);
+      }
+      allow read: if memberRoot(root);
+      allow create: if memberRoot(root) && photoRoot() == root
+        && request.resource.data.keys().hasAll(['photo_id', 'created_by', 'created_at'])
+        && request.resource.data.keys().hasOnly(['photo_id', 'created_by', 'created_at'])
+        && request.resource.data.photo_id == photoId
+        && request.resource.data.created_by == request.auth.uid
+        && request.resource.data.created_at == request.time;
+      allow update: if false;
+      allow delete: if memberRoot(root);
+    }
+    // Surprises live separately from shared gifts until the author reveals them.
+    match /couple_surprise_gifts/{id} {
+      function validPrivateGift(data) {
+        let keys = ['id','couple_id','recipient_id','title','description','image_url','link_url',
+          'price_min','price_max','category','priority','status','is_surprise','related_date',
+          'created_by','created_at','updated_at'];
+        return data.keys().hasOnly(keys) && data.keys().hasAll(keys) && base(data, id) && title(data)
+          && data.is_surprise == true && data.status in ['wanted', 'purchased']
+          && smallString(data.created_by, 128) && smallString(data.recipient_id, 128)
+          && data.created_by != data.recipient_id && optionalText(data.description, 1000)
+          && optionalText(data.image_url, 2048) && optionalText(data.link_url, 2048)
+          && (data.price_min == null || (data.price_min is number && data.price_min >= 0))
+          && (data.price_max == null || (data.price_max is number && data.price_max >= 0))
+          && (data.price_min == null || data.price_max == null || data.price_max >= data.price_min)
+          && data.category in ['Tecnologia','Roupas','Beleza','Casa','Decoração','Viagem','Livros','Games','Comida','Experiência','Outro']
+          && data.priority in ['low','medium','high'] && optionalText(data.related_date, 10);
+      }
+      allow read: if signedIn() && resource.data.created_by == request.auth.uid && memberRoot(resource.data.couple_id);
+      allow create: if signedIn() && validPrivateGift(request.resource.data)
+        && memberRoot(request.resource.data.couple_id) && couple(request.resource.data.couple_id).parent_id == null
+        && request.resource.data.created_by == request.auth.uid
+        && exists(/databases/$(database)/documents/access/$(request.resource.data.couple_id)/members/$(request.resource.data.recipient_id));
+      allow update: if signedIn() && resource.data.created_by == request.auth.uid
+        && memberRoot(resource.data.couple_id) && validPrivateGift(request.resource.data)
+        && unchanged(['id','couple_id','created_by','created_at','recipient_id']);
+      allow delete: if signedIn() && memberRoot(resource.data.couple_id)
+        && resource.data.created_by == request.auth.uid;
+    }
     match /couple_gifts/{id} {
       allow read: if member(resource.data.couple_id);
       allow create: if signedIn() && base(request.resource.data, id) && title(request.resource.data)
         && member(request.resource.data.couple_id) && request.resource.data.created_by == request.auth.uid
+        && (request.resource.data.get('is_surprise', false) == false || request.resource.data.status == 'received')
         && exists(/databases/$(database)/documents/access/$(rootId(request.resource.data.couple_id))/members/$(request.resource.data.recipient_id));
       allow update: if member(resource.data.couple_id) && unchanged(['id', 'couple_id', 'created_by', 'created_at', 'recipient_id'])
         && base(request.resource.data, id) && title(request.resource.data)
+        && request.resource.data.get('is_surprise', false) == resource.data.get('is_surprise', false)
         && (resource.data.created_by == request.auth.uid
           || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updated_at'])
             && request.resource.data.status in ['purchased', 'received']));
@@ -194,11 +261,38 @@ service cloud.firestore {
     }
     // Annual goals are private to the root couple, even if its timeline is public.
     match /couple_yearly_goals/{id} {
+      function validStep(step) {
+        return step is map && step.keys().hasOnly(['title','completed']) && step.keys().hasAll(['title','completed'])
+          && smallString(step.title, 160) && step.title.size() > 0 && step.completed is bool;
+      }
+      function validGoalSteps(data) {
+        let steps = data.get('steps', []);
+        return steps is list && steps.size() <= 8
+          && (steps.size() < 1 || validStep(steps[0]))
+          && (steps.size() < 2 || validStep(steps[1]))
+          && (steps.size() < 3 || validStep(steps[2]))
+          && (steps.size() < 4 || validStep(steps[3]))
+          && (steps.size() < 5 || validStep(steps[4]))
+          && (steps.size() < 6 || validStep(steps[5]))
+          && (steps.size() < 7 || validStep(steps[6]))
+          && (steps.size() < 8 || validStep(steps[7]))
+          && (!data.completed ||
+            ((steps.size() < 1 || steps[0].completed) && (steps.size() < 2 || steps[1].completed)
+            && (steps.size() < 3 || steps[2].completed) && (steps.size() < 4 || steps[3].completed)
+            && (steps.size() < 5 || steps[4].completed) && (steps.size() < 6 || steps[5].completed)
+            && (steps.size() < 7 || steps[6].completed) && (steps.size() < 8 || steps[7].completed)));
+      }
+      function validCalendarLink(data) {
+        let linked = data.get('calendar_entry_id', null);
+        return linked == null || (smallString(linked,100) && linked.size() > 0
+          && exists(/databases/$(database)/documents/couple_calendar_entries/$(linked))
+          && get(/databases/$(database)/documents/couple_calendar_entries/$(linked)).data.couple_id == data.couple_id);
+      }
       function validGoal(data) {
         return data.keys().hasAll(['id', 'couple_id', 'year', 'title', 'description', 'category', 'target_month',
           'completed', 'completed_by', 'completed_at', 'created_by', 'created_at', 'updated_at'])
           && data.keys().hasOnly(['id', 'couple_id', 'year', 'title', 'description', 'category', 'target_month',
-          'completed', 'completed_by', 'completed_at', 'created_by', 'created_at', 'updated_at'])
+          'completed', 'completed_by', 'completed_at', 'created_by', 'created_at', 'updated_at', 'responsible','steps','calendar_entry_id'])
           && data.id == id && smallString(data.couple_id, 100) && title(data)
           && data.year is int && data.year >= 1900 && data.year <= 2200
           && smallString(data.description, 2000)
@@ -206,6 +300,9 @@ service cloud.firestore {
           && (data.target_month == null || (data.target_month is int && data.target_month >= 1 && data.target_month <= 12))
           && smallString(data.created_by, 128) && data.created_at is timestamp && data.updated_at is timestamp
           && data.completed is bool
+          && data.get('responsible','both') in ['both','creator','other']
+          && optionalText(data.get('calendar_entry_id',null),100)
+          && validGoalSteps(data)
           && (data.completed
             ? smallString(data.completed_by, 128) && data.completed_at is timestamp
             : data.completed_by == null && data.completed_at == null);
@@ -214,9 +311,12 @@ service cloud.firestore {
       allow create: if signedIn() && validGoal(request.resource.data)
         && memberRoot(request.resource.data.couple_id) && couple(request.resource.data.couple_id).parent_id == null
         && request.resource.data.created_by == request.auth.uid && request.resource.data.completed == false
+        && validCalendarLink(request.resource.data)
         && request.resource.data.created_at == request.time && request.resource.data.updated_at == request.time;
       allow update: if memberRoot(resource.data.couple_id) && validGoal(request.resource.data)
         && unchanged(['id', 'couple_id', 'year', 'created_by', 'created_at'])
+        && (request.resource.data.get('calendar_entry_id',null) == resource.data.get('calendar_entry_id',null)
+          || validCalendarLink(request.resource.data))
         && request.resource.data.updated_at == request.time
         && (request.resource.data.completed == resource.data.completed
           ? unchanged(['completed_by', 'completed_at'])
@@ -225,37 +325,105 @@ service cloud.firestore {
               || (request.resource.data.completed_by == request.auth.uid && request.resource.data.completed_at == request.time)));
       allow delete: if memberRoot(resource.data.couple_id);
     }
+    // New monthly-plan calendar links are reciprocal and must be changed atomically.
+    // Legacy documents may have only the plan-side reference; the client reconciles them.
+    function linkedCalendar(id) {
+      return /databases/$(database)/documents/couple_calendar_entries/$(id);
+    }
+    function linkedPlan(id) {
+      return /databases/$(database)/documents/couple_monthly_plans/$(id);
+    }
+    function sharedPlanFieldsMatch(plan, entry) {
+      return plan.couple_id == entry.couple_id
+        && plan.get('scheduled_date', null) == entry.get('event_date', null)
+        && plan.get('scheduled_date', null) is string
+        && plan.title == entry.title
+        && plan.get('description', null) == entry.get('description', null)
+        && (plan.get('location_name', null) == null ? plan.get('address', null) : plan.location_name) == entry.get('location_name', null);
+    }
+    function reciprocalPlanLink(plan, id) {
+      let entryId = plan.get('calendar_entry_id', null);
+      return entryId == null || (entryId is string && existsAfter(linkedCalendar(entryId))
+        && getAfter(linkedCalendar(entryId)).data.get('monthly_plan_id', null) == id
+        && sharedPlanFieldsMatch(plan, getAfter(linkedCalendar(entryId)).data));
+    }
+    function reciprocalCalendarLink(entry, id) {
+      let planId = entry.get('monthly_plan_id', null);
+      return planId == null || (planId is string && existsAfter(linkedPlan(planId))
+        && getAfter(linkedPlan(planId)).data.get('calendar_entry_id', null) == id
+        && sharedPlanFieldsMatch(getAfter(linkedPlan(planId)).data, entry));
+    }
+    function calendarDetached(plan, id) {
+      let entryId = plan.get('calendar_entry_id', null);
+      return entryId == null || !existsAfter(linkedCalendar(entryId))
+        || getAfter(linkedCalendar(entryId)).data.get('monthly_plan_id', null) != id;
+    }
+    function planDetached(entry, id) {
+      let planId = entry.get('monthly_plan_id', null);
+      return planId == null || !existsAfter(linkedPlan(planId))
+        || getAfter(linkedPlan(planId)).data.get('calendar_entry_id', null) != id;
+    }
+    function validPlanLinkUpdate(id) {
+      let before = resource.data;
+      let after = request.resource.data;
+      return (before.get('calendar_entry_id', null) == after.get('calendar_entry_id', null)
+          || calendarDetached(before, id))
+        && (!after.diff(before).affectedKeys().hasAny(['calendar_entry_id', 'scheduled_date', 'title', 'description', 'location_name', 'address'])
+          || reciprocalPlanLink(after, id));
+    }
+    function validCalendarLinkUpdate(id) {
+      let before = resource.data;
+      let after = request.resource.data;
+      return (before.get('monthly_plan_id', null) == after.get('monthly_plan_id', null)
+          || planDetached(before, id))
+        && reciprocalCalendarLink(after, id);
+    }
     match /{kind}/{id} {
       allow read: if kind in ['couple_calendar_entries', 'future_moments', 'couple_monthly_plans'] && member(resource.data.couple_id);
+      // Missing references can be recovered without exposing any existing document.
+      allow get: if kind in ['couple_calendar_entries', 'couple_monthly_plans'] && signedIn() && resource == null;
       allow create: if kind in ['couple_calendar_entries', 'future_moments', 'couple_monthly_plans']
         && signedIn() && base(request.resource.data, id) && title(request.resource.data)
-        && request.resource.data.created_by == request.auth.uid && member(request.resource.data.couple_id);
+        && request.resource.data.created_by == request.auth.uid && member(request.resource.data.couple_id)
+        && (kind != 'couple_calendar_entries' || reciprocalCalendarLink(request.resource.data, id))
+        && (kind != 'couple_monthly_plans' || reciprocalPlanLink(request.resource.data, id));
       allow update: if kind in ['couple_calendar_entries', 'future_moments', 'couple_monthly_plans']
         && member(resource.data.couple_id) && unchanged(['id', 'couple_id', 'created_by', 'created_at'])
-        && base(request.resource.data, id) && title(request.resource.data);
-      allow delete: if kind in ['couple_calendar_entries', 'future_moments', 'couple_monthly_plans'] && member(resource.data.couple_id);
+        && base(request.resource.data, id) && title(request.resource.data)
+        && (kind != 'couple_calendar_entries' || validCalendarLinkUpdate(id))
+        && (kind != 'couple_monthly_plans' || validPlanLinkUpdate(id));
+      allow delete: if kind in ['couple_calendar_entries', 'future_moments', 'couple_monthly_plans'] && member(resource.data.couple_id)
+        && (kind != 'couple_calendar_entries' || planDetached(resource.data, id))
+        && (kind != 'couple_monthly_plans' || calendarDetached(resource.data, id));
+    }
+    // A comment's stored couple_id reflects creation time; its current event
+    // is the source of authority even after the original timeline is deleted.
+    function canAccessEvent(eventId) {
+      return member(get(/databases/$(database)/documents/timeline_events/$(eventId)).data.couple_id);
     }
     match /timeline_event_comments/{id} {
-      allow read: if member(get(/databases/$(database)/documents/timeline_events/$(resource.data.event_id)).data.couple_id);
+      allow read: if canAccessEvent(resource.data.event_id);
       allow create: if signedIn() && base(request.resource.data, id) && request.resource.data.author_id == request.auth.uid
         && smallString(request.resource.data.content, 1000) && request.resource.data.content.size() > 0
         && member(request.resource.data.couple_id)
-        && get(/databases/$(database)/documents/timeline_events/$(request.resource.data.event_id)).data.couple_id == request.resource.data.couple_id;
-      allow update: if member(resource.data.couple_id) && resource.data.author_id == request.auth.uid
+        && get(/databases/$(database)/documents/timeline_events/$(request.resource.data.event_id)).data.couple_id == request.resource.data.couple_id
+        && (request.resource.data.parent_comment_id == null
+          || get(/databases/$(database)/documents/timeline_event_comments/$(request.resource.data.parent_comment_id)).data.event_id == request.resource.data.event_id);
+      allow update: if canAccessEvent(resource.data.event_id) && resource.data.author_id == request.auth.uid
         && unchanged(['id', 'couple_id', 'event_id', 'author_id', 'parent_comment_id', 'created_at'])
         && smallString(request.resource.data.content, 1000) && request.resource.data.content.size() > 0;
-      allow delete: if member(resource.data.couple_id) && (resource.data.author_id == request.auth.uid
+      allow delete: if canAccessEvent(resource.data.event_id) && (resource.data.author_id == request.auth.uid
         || !existsAfter(/databases/$(database)/documents/timeline_events/$(resource.data.event_id)));
     }
     match /timeline_event_comment_reactions/{id} {
       function comment(id) { return get(/databases/$(database)/documents/timeline_event_comments/$(id)).data; }
-      allow get: if signedIn() && (resource == null || member(comment(resource.data.comment_id).couple_id));
-      allow list: if member(comment(resource.data.comment_id).couple_id);
+      allow get: if signedIn() && (resource == null || canAccessEvent(comment(resource.data.comment_id).event_id));
+      allow list: if canAccessEvent(comment(resource.data.comment_id).event_id);
       allow create: if signedIn() && request.resource.data.id == id && request.resource.data.user_id == request.auth.uid
         && request.resource.data.emoji in ['❤️', '😍', '😂', '🥹', '👏', '🔥']
-        && member(comment(request.resource.data.comment_id).couple_id);
+        && canAccessEvent(comment(request.resource.data.comment_id).event_id);
       allow update: if false;
-      allow delete: if signedIn() && member(comment(resource.data.comment_id).couple_id)
+      allow delete: if signedIn() && canAccessEvent(comment(resource.data.comment_id).event_id)
         && (resource.data.user_id == request.auth.uid
           || !existsAfter(/databases/$(database)/documents/timeline_events/$(comment(resource.data.comment_id).event_id)));
     }

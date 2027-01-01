@@ -1,4 +1,4 @@
-import { collection, getDocs, query, where } from 'firebase/firestore'
+import { collection, getDocs, onSnapshot, query, where } from 'firebase/firestore'
 import { firestore } from '../firebase/client'
 import { getCouple } from '../timeline/queries'
 import { sortMonthlyPlans } from './ranking'
@@ -41,11 +41,21 @@ export async function fetchMonthlyPlansPage(coupleId: string, monthStart: string
     throw new Error('Você não tem permissão para visualizar os planos deste casal.')
   }
 
-  const data = await getDocs(query(collection(firestore, 'couple_monthly_plans'), where('couple_id', '==', coupleId)))
+  const data = await getDocs(monthPlansQuery(coupleId, monthStart))
 
   return {
     couple,
-    plans: sortMonthlyPlans(data.docs.map((item) => item.data() as CoupleMonthlyPlan).filter((plan) => plan.month_start === monthStart)),
+    plans: sortMonthlyPlans(data.docs.map((item) => item.data() as CoupleMonthlyPlan)),
     canEdit,
   }
+}
+
+function monthPlansQuery(coupleId: string, monthStart: string) {
+  return query(collection(firestore, 'couple_monthly_plans'), where('couple_id', '==', coupleId), where('month_start', '==', monthStart))
+}
+
+export function watchMonthlyPlans(coupleId: string, monthStart: string, update: (plans: CoupleMonthlyPlan[]) => void, onError: () => void) {
+  return onSnapshot(monthPlansQuery(coupleId, monthStart), snapshot => {
+    update(sortMonthlyPlans(snapshot.docs.map(item => ({ ...item.data(), id: item.id }) as CoupleMonthlyPlan)))
+  }, onError)
 }

@@ -2590,3 +2590,89 @@ body { background: var(--app-bg); }
   .auth-panel { padding-inline: 20px; }
   .app-menu-logo span { font-size: .9rem; }
 }
+
+/* Touch browsers can keep :hover and :focus-within active while scrolling.
+   Avoid promoting entire cards or their filtered photos to transient layers. */
+@media (max-width: 760px), (hover: none), (pointer: coarse) {
+  .timeline-card {
+    contain: none;
+    background: var(--app-panel-solid);
+    border-color: var(--app-border);
+    animation: none;
+  }
+
+  .timeline-card-image,
+  .timeline-card:hover .timeline-card-image--loaded,
+  .timeline-card:focus-within .timeline-card-image--loaded {
+    filter: none;
+    transform: none;
+    transition: none;
+  }
+
+  /* Keep the placeholder visible until the image is actually ready, without
+     a composited opacity fade on every newly loaded card. */
+  .timeline-card-image,
+  .timeline-event-image {
+    opacity: 1;
+    visibility: hidden;
+    transition: none;
+  }
+
+  .timeline-card-image--loaded,
+  .timeline-event-image--loaded {
+    visibility: visible;
+  }
+
+  .calendar-upcoming-card,
+  .gift-card,
+  .future-moment-card,
+  .monthly-plan-card,
+  .game-option-card {
+    transition: border-color 160ms ease;
+  }
+
+  .calendar-upcoming-card:hover,
+  .calendar-upcoming-card:focus-within,
+  .gift-card:hover,
+  .gift-card:focus-within,
+  .future-moment-card:hover,
+  .future-moment-card:focus-within,
+  .monthly-plan-card:hover,
+  .monthly-plan-card:focus-within,
+  .game-option-card:hover,
+  .game-option-card:focus-within {
+    transform: none;
+  }
+
+  .calendar-upcoming-card:hover,
+  .calendar-upcoming-card:focus-within {
+    background: rgba(49, 35, 49, 0.52);
+  }
+
+  .future-moment-card:hover,
+  .future-moment-card:focus-within {
+    background: var(--app-panel-solid);
+  }
+
+  .game-option-card:hover,
+  .game-option-card:focus-within {
+    background-color: rgba(49, 35, 49, 0.78);
+  }
+
+  .game-option-card {
+    animation: none;
+  }
+
+  .mantine-Modal-overlay,
+  .mantine-Drawer-overlay,
+  .timeline-event-modal-close {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+
+/* The simpler event-detail layout also applies to touch tablets and when
+   reduced motion is requested, not just narrow screens. */
+.timeline-event-modal-content--stable::before { display: none; }
+.timeline-event-modal-content--stable .timeline-event-mobile-hero { height: 320px; }
+.timeline-event-modal-content--stable .timeline-event-image { transition: none; }

@@ -1,0 +1,18 @@
+.couple-mobile-nav { display: none; }
+@media (max-width: 760px) {
+  .app-shell:has(.couple-mobile-nav) .app-main { padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
+  .couple-mobile-nav {
+    position: fixed; inset: auto 0 0; z-index: 35;
+    display: grid; grid-template-columns: repeat(5,minmax(0,1fr));
+    gap: 2px; background: var(--app-panel-solid);
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); border-top: 1px solid var(--app-border);
+  }
+  .couple-mobile-nav a,.couple-mobile-nav button {
+    display: flex; min-width: 0; min-height: 54px; align-items: center; justify-content: center; flex-direction: column;
+    gap: 4px; color: var(--app-text); border: 0; background: transparent; font: inherit; padding: 2px;
+    border-radius: 8px; text-decoration: none; font-size: .675rem; line-height: 1.2;
+  }
+  .couple-mobile-nav [aria-current="page"] { color: var(--palette-blush); background: color-mix(in srgb,var(--app-panel-solid),var(--palette-blush) 10%); }
+  .couple-mobile-nav .couple-mobile-create { background: var(--mantine-color-pink-6); color: white; font-weight: 700; }
+  .couple-mobile-nav a:focus-visible,.couple-mobile-nav button:focus-visible { outline: 2px solid var(--palette-peach); outline-offset: 1px; }
+}

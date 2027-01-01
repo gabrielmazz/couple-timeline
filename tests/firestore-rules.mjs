@@ -34,6 +34,8 @@ try {
       'couple_monthly_plans/p4': { id: 'p4', couple_id: 'private', created_by: 'owner', title: 'Plano', created_at: '2026', updated_at: '2026' },
       'couple_monthly_plans/p5': { id: 'p5', couple_id: 'private', created_by: 'partner', title: 'Plano', created_at: '2026', updated_at: '2026' },
       'couple_monthly_plans/p3': { id: 'p3', couple_id: 'private', created_by: 'owner', title: 'Plano', created_at: '2026', updated_at: '2026' },
+      'couple_calendar_entries/private-entry': {id:'private-entry',couple_id:'private',title:'Encontro'},
+      'couple_calendar_entries/foreign-entry': {id:'foreign-entry',couple_id:'public',title:'Outro'},
       'couple_gifts/g1': { id: 'g1', couple_id: 'private', created_by: 'owner', recipient_id: 'partner', title: 'Presente', status: 'wanted', created_at: '2026', updated_at: '2026' },
     }
     await Promise.all(Object.entries(data).map(([key, value]) => setDoc(doc(db,key), value)))
@@ -74,6 +76,19 @@ try {
   await assertFails(updateDoc(ownGoal, { completed_by: 'owner', updated_at: serverTimestamp() }))
   await assertFails(updateDoc(ownGoal, { completed: false, updated_at: serverTimestamp() }))
   await assertSucceeds(updateDoc(ownGoal, { completed: false, completed_by: null, completed_at: null, updated_at: serverTimestamp() }))
+  const steps=[{title:'Reservar hotel',completed:false}]
+  await assertSucceeds(updateDoc(ownGoal,{steps,responsible:'creator',calendar_entry_id:'private-entry',updated_at:serverTimestamp()}))
+  await assertFails(updateDoc(partnerGoal,{calendar_entry_id:'foreign-entry',updated_at:serverTimestamp()}))
+  await assertFails(updateDoc(partnerGoal,{calendar_entry_id:'non-existent',updated_at:serverTimestamp()}))
+  await assertFails(updateDoc(partnerGoal,{responsible:'invalid',updated_at:serverTimestamp()}))
+  await assertFails(updateDoc(partnerGoal,{steps:[{title:'',completed:false}],updated_at:serverTimestamp()}))
+  await assertFails(updateDoc(partnerGoal,{steps:[{title:'Meta',completed:false,extra:true}],updated_at:serverTimestamp()}))
+  await assertFails(updateDoc(partnerGoal,{steps:Array.from({length:9},()=>steps[0]),updated_at:serverTimestamp()}))
+  await assertFails(updateDoc(partnerGoal,{completed:true,completed_by:'partner',completed_at:serverTimestamp(),updated_at:serverTimestamp()}))
+  await assertSucceeds(updateDoc(partnerGoal,{steps:[{title:'Reservar hotel',completed:true}],updated_at:serverTimestamp()}))
+  await assertSucceeds(updateDoc(partnerGoal,{completed:true,completed_by:'partner',completed_at:serverTimestamp(),updated_at:serverTimestamp()}))
+  await assertFails(updateDoc(partnerGoal,{steps,updated_at:serverTimestamp()}))
+  await assertFails(updateDoc(doc(other,'couple_yearly_goals/goal-1'),{steps:[],updated_at:serverTimestamp()}))
   await assertFails(deleteDoc(doc(other, 'couple_yearly_goals/goal-1')))
   await assertSucceeds(deleteDoc(partnerGoal))
   // Public timeline visibility does not expose annual goals.
@@ -127,6 +142,34 @@ try {
   move.update(doc(own, 'timeline_events/e-new'), { couple_id: 'private' })
   move.update(doc(own, 'timeline_photos/p-new'), { storage_path: 'couples/private/events/e-new/foto.jpg' })
   await assertSucceeds(move.commit())
+
+  // Move a comment-bearing event into the parent, then delete the source.
+  // Its comment/reactions must still be accessible by members of the parent.
+  await env.withSecurityRulesDisabled(async ctx => {
+    const db = ctx.firestore()
+    await setDoc(doc(db,'couples/old-child'),{id:'old-child', parent_id:'private', visibility:'private', created_by:'owner', name:'Origem', created_at:'2026'})
+    await setDoc(doc(db,'timeline_events/moved-comment-event'),{id:'moved-comment-event', couple_id:'old-child', created_by:'owner', title:'Evento movido', created_at:'2026', updated_at:'2026'})
+    await setDoc(doc(db,'timeline_event_comments/legacy-comment'),{id:'legacy-comment', couple_id:'old-child', event_id:'moved-comment-event', author_id:'owner', parent_comment_id:null, content:'Histórico', created_at:'2026', updated_at:'2026'})
+    await setDoc(doc(db,'timeline_event_comment_reactions/legacy-reaction'),{id:'legacy-reaction', comment_id:'legacy-comment', user_id:'partner', emoji:'❤️', created_at:'2026'})
+  })
+  await assertSucceeds(updateDoc(doc(own,'timeline_events/moved-comment-event'),{couple_id:'private'}))
+  await assertSucceeds(deleteDoc(doc(own,'couples/old-child')))
+  await assertSucceeds(getDoc(doc(partner,'timeline_event_comments/legacy-comment')))
+  await assertSucceeds(getDoc(doc(partner,'timeline_event_comment_reactions/legacy-reaction')))
+  await assertSucceeds(getDocs(query(collection(partner,'timeline_event_comment_reactions'),where('comment_id','==','legacy-comment'))))
+  await assertFails(getDoc(doc(other,'timeline_event_comment_reactions/legacy-reaction')))
+  await assertFails(updateDoc(doc(partner,'timeline_event_comments/legacy-comment'),{content:'Inválido'}))
+  await assertSucceeds(updateDoc(doc(own,'timeline_event_comments/legacy-comment'),{content:'Histórico editado'}))
+  await assertSucceeds(setDoc(doc(partner,'timeline_event_comments/moved-reply'),{id:'moved-reply', couple_id:'private', event_id:'moved-comment-event', author_id:'partner', parent_comment_id:'legacy-comment', content:'Resposta', created_at:'2026', updated_at:'2026'}))
+  await assertFails(setDoc(doc(partner,'timeline_event_comments/cross-reply'),{id:'cross-reply', couple_id:'child', event_id:'e1', author_id:'partner', parent_comment_id:'legacy-comment', content:'Resposta inválida', created_at:'2026', updated_at:'2026'}))
+  await assertSucceeds(deleteDoc(doc(partner,'timeline_event_comment_reactions/legacy-reaction')))
+  await assertSucceeds(setDoc(doc(partner,'timeline_event_comment_reactions/moved-reaction'),{id:'moved-reaction', comment_id:'legacy-comment', user_id:'partner', emoji:'❤️', created_at:'2026'}))
+  const movedCascade=writeBatch(partner)
+  movedCascade.delete(doc(partner,'timeline_event_comment_reactions/moved-reaction'))
+  movedCascade.delete(doc(partner,'timeline_event_comments/legacy-comment'))
+  movedCascade.delete(doc(partner,'timeline_event_comments/moved-reply'))
+  movedCascade.delete(doc(partner,'timeline_events/moved-comment-event'))
+  await assertSucceeds(movedCascade.commit())
   await assertFails(setDoc(doc(other, 'timeline_event_comment_reactions/forged'), { id: 'forged', comment_id: 'c1', user_id: 'other', emoji: '❤️', created_at: '2026' }))
   await assertSucceeds(getDoc(doc(partner, 'timeline_event_comment_reactions/new-reaction')))
   await assertSucceeds(setDoc(doc(partner, 'timeline_event_comment_reactions/r2'), { id: 'r2', comment_id: 'c1', user_id: 'partner', emoji: '❤️', created_at: '2026' }))

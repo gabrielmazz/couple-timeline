@@ -1,5 +1,5 @@
+import { PageHero, PageState, PageError } from '../components/planning/PlanningUI'
 import {
-  Alert,
   Badge,
   Button,
   Card,
@@ -7,7 +7,6 @@ import {
   Group,
   Loader,
   Modal,
-  Paper,
   SegmentedControl,
   Select,
   SimpleGrid,
@@ -41,8 +40,8 @@ import {
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { createFutureMoment, completeFutureMoment, deleteFutureMoment, updateFutureMoment } from '../lib/future/actions'
-import { fetchFutureMoments } from '../lib/future/queries'
-import { getUserTimelineTree } from '../lib/timeline/queries'
+import { watchFutureMoments } from '../lib/future/queries'
+import { getUserTimelineContext } from '../lib/timeline/queries'
 import { getErrorMessage } from '../lib/utils'
 import type { FutureMoment, FutureMomentCategory, FutureMomentStatus } from '../types/database'
 import {
@@ -197,7 +196,7 @@ function FutureMomentCard({
             rightSection={<ArrowRight size={16} />}
             onClick={() => onComplete(moment)}
           >
-            Concluir e criar evento
+            {moment.completed_event_id ? 'Concluir e abrir memória' : 'Concluir e criar evento'}
           </Button>
         )}
       </Stack>
@@ -226,34 +225,37 @@ export function FutureMomentsPage() {
     },
   })
 
-  const load = useCallback(async () => {
+  const [loadVersion, setLoadVersion] = useState(0)
+  const load = useCallback(() => {
     setLoading(true)
     setError(null)
-
-    try {
-      const tree = await getUserTimelineTree()
-
-      if (!tree) {
-        throw new Error('Crie uma timeline ou vincule uma pessoa antes de adicionar planos.')
-      }
-
-      const nextMoments = await fetchFutureMoments(tree.root.id)
-      setCoupleId(tree.root.id)
-      setMoments(nextMoments)
-    } catch (loadError) {
-      setError(getErrorMessage(loadError, 'Não foi possível carregar os planos do casal.'))
-    } finally {
-      setLoading(false)
-    }
+    setLoadVersion(version => version + 1)
   }, [])
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void load()
-    }, 0)
-
-    return () => window.clearTimeout(timer)
-  }, [load])
+    let active = true
+    let unsubscribe: (() => void) | undefined
+    void getUserTimelineContext().then(tree => {
+      if (!active) return
+      if (!tree) throw new Error('Crie uma timeline ou vincule uma pessoa antes de adicionar planos.')
+      setCoupleId(tree.root.id)
+      unsubscribe = watchFutureMoments(tree.root.id, nextMoments => {
+        if (!active) return
+        setMoments(nextMoments)
+        setLoading(false)
+        setError(null)
+      }, () => {
+        if (!active) return
+        setError('Não foi possível atualizar os planos em tempo real.')
+        setLoading(false)
+      })
+    }).catch(loadError => {
+      if (!active) return
+      setError(getErrorMessage(loadError, 'Não foi possível carregar os planos do casal.'))
+      setLoading(false)
+    })
+    return () => { active = false; unsubscribe?.() }
+  }, [loadVersion])
 
   const filteredMoments = useMemo(
     () => (activeFilter === 'all' ? moments : moments.filter((moment) => moment.status === activeFilter)),
@@ -311,7 +313,10 @@ export function FutureMomentsPage() {
       const input = { coupleId, ...values }
 
       if (editingMoment) {
-        await updateFutureMoment(editingMoment.id, input)
+        if (moments.find(item => item.id === editingMoment.id)?.updated_at !== editingMoment.updated_at) {
+          throw new Error('Este plano mudou em outra sessão. Copie suas alterações e reabra a edição para revisar a versão mais recente.')
+        }
+        await updateFutureMoment(editingMoment.id, input, editingMoment.updated_at)
       } else {
         await createFutureMoment(input)
       }
@@ -322,7 +327,6 @@ export function FutureMomentsPage() {
         message: editingMoment ? 'A mudança já está compartilhada.' : 'Mais uma ideia para o futuro de vocês.',
       })
       setFormOpened(false)
-      await load()
     } catch (saveError) {
       notifications.show({
         color: 'red',
@@ -345,7 +349,6 @@ export function FutureMomentsPage() {
       await deleteFutureMoment(deletingMoment.id, coupleId)
       notifications.show({ color: 'green', title: 'Plano excluído', message: 'Ele não aparece mais na lista do casal.' })
       setDeletingMoment(null)
-      await load()
     } catch (deleteError) {
       notifications.show({
         color: 'red',
@@ -365,13 +368,13 @@ export function FutureMomentsPage() {
     setCompletingId(moment.id)
 
     try {
-      const eventId = await completeFutureMoment(moment.id)
+      const memory = await completeFutureMoment(moment.id)
       notifications.show({
         color: 'green',
-        title: 'Plano virou memória',
-        message: 'Adicione fotos e detalhes para completar o novo evento.',
+        title: memory.reused ? 'Memória preservada' : 'Plano virou memória',
+        message: 'Adicione fotos e detalhes para completar o evento.',
       })
-      navigate(`/timeline/${coupleId}/eventos/${eventId}/editar`)
+      navigate(`/timeline/${memory.coupleId}/eventos/${memory.eventId}/editar`)
     } catch (completeError) {
       notifications.show({
         color: 'red',
@@ -396,15 +399,10 @@ export function FutureMomentsPage() {
   if (error) {
     return (
       <Container size="lg" py="xl">
-        <Alert color="red" radius={8} title="Não foi possível abrir o futuro">
-          {error}
-        </Alert>
+        <PageError title="Não foi possível abrir o futuro" message={error} retry={() => void load()} />
         <Group mt="md">
           <Button component={Link} to="/dashboard" variant="light" color="pink">
             Voltar para árvores
-          </Button>
-          <Button color="pink" onClick={() => void load()}>
-            Tentar novamente
           </Button>
         </Group>
       </Container>
@@ -414,27 +412,7 @@ export function FutureMomentsPage() {
   return (
     <Container size="lg" py={{ base: 'lg', sm: 'xl' }} className="future-moments-page">
       <Stack gap="xl">
-        <Paper className="future-hero glass-panel" radius={8} p={{ base: 'lg', sm: 'xl' }} withBorder>
-          <Group justify="space-between" align="flex-end" gap="xl">
-            <Stack gap="sm" maw={620}>
-              <Text className="future-eyebrow" fw={800} tt="uppercase" size="xs">
-                O próximo capítulo
-              </Text>
-              <Title order={1}>O que ainda vamos viver</Title>
-              <Text c="dimmed" size="lg">
-                Guardem aqui as ideias que ainda não viraram memória — da próxima viagem ao sonho mais distante.
-              </Text>
-            </Stack>
-            <Button color="pink" size="md" leftSection={<Plus size={17} />} onClick={openCreateForm}>
-              Adicionar plano
-            </Button>
-          </Group>
-          <div className="future-horizon" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-          </div>
-        </Paper>
+        <PageHero eyebrow="O próximo capítulo" title="O que ainda vamos viver" description="Guardem aqui as ideias que ainda não viraram memória — da próxima viagem ao sonho mais distante." actions={<Button color="pink" size="md" leftSection={<Plus size={17} />} onClick={openCreateForm}>Adicionar plano</Button>} />
 
         <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="md">
           {futureMomentStatuses.map((status) => {
@@ -480,20 +458,9 @@ export function FutureMomentsPage() {
         </Group>
 
         {groupedMoments.length === 0 ? (
-          <Card className="glass-panel future-empty-state" radius={8} p={{ base: 'xl', sm: 56 }} withBorder>
-            <Stack align="center" gap="sm" ta="center">
-              <ThemeIcon color="pink" variant="light" size={56} radius="xl">
-                <Sparkles size={25} />
-              </ThemeIcon>
-              <Title order={2} size="h3">
-                {activeFilter === 'all' ? 'Ainda há espaço para o próximo sonho' : 'Nenhum plano neste estado'}
-              </Title>
-              <Text c="dimmed" maw={460}>
-                {activeFilter === 'all' ? 'Adicionem uma viagem, um restaurante ou uma meta. O plano de hoje pode virar a melhor história de amanhã.' : 'Escolha outro filtro para ver os demais planos.'}
-              </Text>
-              {activeFilter === 'all' ? <Button color="pink" leftSection={<Plus size={17} />} onClick={openCreateForm}>Adicionar primeiro plano</Button> : <Button variant="light" color="pink" onClick={() => setActiveFilter('all')}>Ver todos os planos</Button>}
-            </Stack>
-          </Card>
+          <PageState icon={<Sparkles size={25} />} title={activeFilter === 'all' ? 'Ainda há espaço para o próximo sonho' : 'Nenhum plano neste estado'}
+            message={activeFilter === 'all' ? 'Adicionem uma viagem, um restaurante ou uma meta. O plano de hoje pode virar a melhor história de amanhã.' : 'Escolha outro filtro para ver os demais planos.'}
+            action={activeFilter === 'all' ? <Button color="pink" leftSection={<Plus size={17} />} onClick={openCreateForm}>Adicionar primeiro plano</Button> : <Button variant="light" color="pink" onClick={() => setActiveFilter('all')}>Ver todos os planos</Button>} />
         ) : (
           <Stack gap="xl">
             {groupedMoments.map((group) => (
@@ -573,7 +540,7 @@ export function FutureMomentsPage() {
       <Modal opened={Boolean(deletingMoment)} onClose={() => setDeletingMoment(null)} title="Excluir plano" centered>
         <Stack gap="md">
           <Text>
-            Excluir <strong>{deletingMoment?.title}</strong>? Essa ação não pode ser desfeita.
+            Excluir <strong>{deletingMoment?.title}</strong>? Essa ação não pode ser desfeita. Qualquer memória já criada continuará na timeline.
           </Text>
           <Group justify="flex-end">
             <Button variant="subtle" color="gray" onClick={() => setDeletingMoment(null)}>

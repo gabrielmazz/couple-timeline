@@ -2,22 +2,22 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import { Center, Loader } from '@mantine/core'
 import { lazy, Suspense } from 'react'
 import { ProtectedRoute } from './components/auth/ProtectedRoute'
-import { AppBackgroundProvider } from './components/layout/AppBackgroundProvider'
 import { AppFrame } from './components/layout/AppFrame'
-import { DashboardPage } from './pages/DashboardPage'
-import { EventEditorPage } from './pages/EventEditorPage'
-import { CalendarPage } from './pages/CalendarPage'
-import { GiftsPage } from './pages/GiftsPage'
-import { FutureMomentsPage } from './pages/FutureMomentsPage'
 import { LoginPage } from './pages/LoginPage'
-import { MiniGamesPage } from './pages/MiniGamesPage'
-import { ProfilePage } from './pages/ProfilePage'
 import { RegisterPage } from './pages/RegisterPage'
-import { TimelinePage } from './pages/TimelinePage'
-import { TruthOrDarePage } from './pages/TruthOrDarePage'
 
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then(({ DashboardPage: page }) => ({ default: page })))
+const EventEditorPage = lazy(() => import('./pages/EventEditorPage').then(({ EventEditorPage: page }) => ({ default: page })))
+const CalendarPage = lazy(() => import('./pages/CalendarPage').then(({ CalendarPage: page }) => ({ default: page })))
+const GiftsPage = lazy(() => import('./pages/GiftsPage').then(({ GiftsPage: page }) => ({ default: page })))
+const FutureMomentsPage = lazy(() => import('./pages/FutureMomentsPage').then(({ FutureMomentsPage: page }) => ({ default: page })))
+const MiniGamesPage = lazy(() => import('./pages/MiniGamesPage').then(({ MiniGamesPage: page }) => ({ default: page })))
+const ProfilePage = lazy(() => import('./pages/ProfilePage').then(({ ProfilePage: page }) => ({ default: page })))
+const TimelinePage = lazy(() => import('./pages/TimelinePage').then(({ TimelinePage: page }) => ({ default: page })))
+const TruthOrDarePage = lazy(() => import('./pages/TruthOrDarePage').then(({ TruthOrDarePage: page }) => ({ default: page })))
 const CoupleQuizPage = lazy(() => import('./pages/CoupleQuizPage').then(({ CoupleQuizPage: page }) => ({ default: page })))
 const RelationshipRulesPage = lazy(() => import('./pages/RelationshipRulesPage').then(({ RelationshipRulesPage: page }) => ({ default: page })))
+const MemoriesPage = lazy(() => import('./pages/MemoriesPage').then(({ MemoriesPage: page }) => ({ default: page })))
 const YearlyGoalsPage = lazy(() => import('./pages/YearlyGoalsPage').then(({ YearlyGoalsPage: page }) => ({ default: page })))
 const MonthlyPlansPage = lazy(() => import('./pages/MonthlyPlansPage').then(({ MonthlyPlansPage: page }) => ({ default: page })))
 
@@ -31,8 +31,8 @@ function PageLoading() {
 
 export default function App() {
   return (
-    <AppBackgroundProvider>
-      <AppFrame>
+    <AppFrame>
+      <Suspense fallback={<PageLoading />}>
         <Routes>
           <Route path="/" element={<LoginPage />} />
           <Route path="/login" element={<LoginPage />} />
@@ -78,6 +78,10 @@ export default function App() {
                 </Suspense>
               </ProtectedRoute>
             }
+          />
+          <Route
+            path="/memorias"
+            element={<ProtectedRoute><Suspense fallback={<PageLoading />}><MemoriesPage /></Suspense></ProtectedRoute>}
           />
           <Route
             path="/metas-do-ano"
@@ -150,7 +154,7 @@ export default function App() {
           />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
-      </AppFrame>
-    </AppBackgroundProvider>
+      </Suspense>
+    </AppFrame>
   )
 }
