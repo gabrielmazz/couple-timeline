@@ -1,0 +1,5 @@
+.memory-map-card { min-width:0; }
+.memory-map-canvas { position:relative; border-radius:var(--mantine-radius-md); overflow:hidden; min-height:320px; }
+.memory-map-surface { height:clamp(320px,52vh,500px); width:100%; }
+.memory-map-notice { position:absolute; top:10px; left:10px; right:52px; z-index:2; padding:8px; font-size:13px; background:var(--mantine-color-body); border-radius:var(--mantine-radius-sm); }
+.memory-map-canvas .maplibregl-popup-content { color:#251826; white-space:normal; overflow-wrap:anywhere; }

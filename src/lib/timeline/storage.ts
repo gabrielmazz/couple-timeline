@@ -1,4 +1,5 @@
 import { firebaseAuth } from '../firebase/client'
+import { stagedCopyPath, tryMediaCleanup } from './media-staging'
 
 export const MAX_IMAGE_SIZE = 5 * 1024 * 1024
 export const ACCEPTED_IMAGE_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp']
@@ -124,7 +125,7 @@ async function parseImageApiResponse<T extends { error?: string }>(response: Res
   return data
 }
 
-async function uploadEventImagesToR2(coupleId: string, eventId: string, files: File[]) {
+async function uploadEventImagesToR2(coupleId: string, eventId: string, files: File[], track?: (paths: string[]) => void) {
   const apiUrl = ensureTimelineImageApiUrl()
   const accessToken = await getAccessToken()
 
@@ -133,6 +134,7 @@ async function uploadEventImagesToR2(coupleId: string, eventId: string, files: F
   }
 
   const uploaded: string[] = []
+  const attempted: string[] = []
 
   try {
     for (const [index, file] of files.entries()) {
@@ -149,10 +151,15 @@ async function uploadEventImagesToR2(coupleId: string, eventId: string, files: F
           Authorization: `Bearer ${accessToken}`,
         },
         body: formData,
+      }).catch((error) => {
+        attempted.push(path)
+        track?.([path])
+        throw error
       })
+      if (response.status !== 409) { attempted.push(path); track?.([path]) }
       const data = await parseImageApiResponse<UploadImageResponse>(response)
 
-      if (!data.path) {
+      if (data.path !== path) {
         throw new Error('A API de imagens não retornou o path enviado.')
       }
 
@@ -161,15 +168,14 @@ async function uploadEventImagesToR2(coupleId: string, eventId: string, files: F
 
     return uploaded
   } catch (error) {
-    if (uploaded.length > 0) {
-      await removeEventImages(uploaded)
-    }
+    if (!track) await tryMediaCleanup(attempted, removeEventImages)
 
     throw error
   }
 }
 
-export async function uploadEventImages(coupleId: string, eventId: string, files: File[]) {
+export async function uploadEventImages(coupleId: string, eventId: string, files: File[], track?: (paths: string[]) => void) {
+  if (!files.length) return []
   const validationError = validateImageFiles(files)
 
   if (validationError) {
@@ -177,7 +183,7 @@ export async function uploadEventImages(coupleId: string, eventId: string, files
   }
 
   if (timelineImageProvider === 'r2') {
-    return uploadEventImagesToR2(coupleId, eventId, files)
+    return uploadEventImagesToR2(coupleId, eventId, files, track)
   }
 
   if (timelineImageProvider === 'r2-public') {
@@ -211,22 +217,38 @@ async function removeEventImagesFromR2(paths: string[]) {
   await parseImageApiResponse<DeleteImagesResponse>(response)
 }
 
-export async function copyEventImages(paths: string[], targetCoupleId: string) {
+export async function copyEventImages(paths: string[], targetCoupleId: string, track?: (paths: string[]) => void) {
   if (!paths.length) return new Map<string, string>()
   const token = await getAccessToken()
   if (!token) throw new Error('Você precisa estar autenticado para mover imagens.')
-  const response = await fetch(`${ensureTimelineImageApiUrl()}/api/images/copy`, {
-    method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ paths, targetCoupleId }),
-  })
-  const data = await parseImageApiResponse<{ paths?: Record<string, string>; error?: string }>(response)
-  if (!data.paths || paths.some((path) => !data.paths?.[path])) throw new Error('Não foi possível copiar todas as imagens.')
-  return new Map(Object.entries(data.paths))
+  const unique = [...new Set(paths)]
+  const operationId = crypto.randomUUID()
+  const expected = unique.map((path, index) => stagedCopyPath(path, targetCoupleId, operationId, index))
+  let cleanupPaths: string[] = []
+  try {
+    const response = await fetch(`${ensureTimelineImageApiUrl()}/api/images/copy`, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paths: unique, targetCoupleId, operationId }),
+    }).catch((error) => {
+      cleanupPaths = expected
+      track?.(expected)
+      throw error
+    })
+    if (response.status !== 409) { cleanupPaths = expected; track?.(expected) }
+    const data = await parseImageApiResponse<{ paths?: Record<string, string>; error?: string }>(response)
+    if (!data.paths || unique.some((path, index) => data.paths?.[path] !== expected[index])) {
+      throw new Error('Não foi possível confirmar todas as imagens copiadas. Atualize o aplicativo e tente novamente.')
+    }
+    return new Map(Object.entries(data.paths))
+  } catch (error) {
+    if (!track) await tryMediaCleanup(cleanupPaths, removeEventImages)
+    throw error
+  }
 }
 
 export async function removeEventImages(paths: string[]) {
   if (timelineImageProvider === 'r2') {
-    await removeEventImagesFromR2(paths)
+    for (const batch of splitIntoBatches([...new Set(paths)], 100)) await removeEventImagesFromR2(batch)
     return
   }
 

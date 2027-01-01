@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { canEditCouple, canReadCouple } from './firebase'
+import { stagedCopyPath } from '../src/lib/timeline/media-staging'
 
 type ParsedImagePath = {
   path: string
@@ -809,7 +810,8 @@ async function handleUpload(request: Request, env: Env) {
     return errorResponse(request, env, 'Já existe uma imagem neste path.', 409)
   }
 
-  await env.TIMELINE_IMAGES.put(parsedPath.path, file.stream(), {
+  const written = await env.TIMELINE_IMAGES.put(parsedPath.path, file.stream(), {
+    onlyIf: { etagDoesNotMatch: '*' },
     httpMetadata: {
       contentType: file.type,
       cacheControl: 'private, max-age=3600',
@@ -820,6 +822,7 @@ async function handleUpload(request: Request, env: Env) {
     },
   })
 
+  if (written === null) return errorResponse(request, env, 'Já existe uma imagem neste path.', 409)
   return jsonResponse(request, env, { path: parsedPath.path })
 }
 
@@ -862,27 +865,48 @@ async function handleDelete(request: Request, env: Env, executionContext: Execut
 async function handleCopy(request: Request, env: Env) {
   const token = getBearerToken(request)
   if (!token) return errorResponse(request, env, 'Você precisa estar autenticado para copiar imagens.', 401)
-  let body: { paths?: unknown; targetCoupleId?: unknown }
+  let body: { paths?: unknown; targetCoupleId?: unknown; operationId?: unknown }
   try { body = await request.json() } catch { return errorResponse(request, env, 'Envie um JSON válido.', 400) }
   const paths = normalizePathList(body.paths)
   const target = typeof body.targetCoupleId === 'string' ? body.targetCoupleId : ''
-  if (!paths.length || !new RegExp(`^${uuidPattern}$`).test(target) || paths.some((item) => item.eventId !== paths[0].eventId)) {
+  const operationId = body.operationId === undefined ? crypto.randomUUID() : body.operationId
+  if (!paths.length || !new RegExp(`^${uuidPattern}$`).test(target) || typeof operationId !== 'string' ||
+    !new RegExp(`^${uuidPattern}$`).test(operationId) || paths.some(item => item.eventId !== paths[0].eventId)) {
     return errorResponse(request, env, 'Destino ou imagens inválidos.', 400)
   }
   const permissions = await buildCouplePermissionMap(env, paths, token, 'edit')
-  if (!(await canEditCouple(env, target, token)) || paths.some((item) => !permissions.get(item.coupleId))) {
+  if (!(await canEditCouple(env, target, token)) || paths.some(item => !permissions.get(item.coupleId))) {
     return errorResponse(request, env, 'Você não tem permissão para copiar essas imagens.', 403)
   }
   const copied: Record<string, string> = {}
-  for (const item of paths) {
-    const object = await env.TIMELINE_IMAGES.get(item.path)
-    if (!object) return errorResponse(request, env, 'Uma das imagens não foi encontrada.', 404)
-    const name = item.path.slice(item.path.lastIndexOf('/') + 1)
-    const destination = `couples/${target}/events/${item.eventId}/${crypto.randomUUID()}-${name}`
-    await env.TIMELINE_IMAGES.put(destination, object.body, { httpMetadata: object.httpMetadata, customMetadata: object.customMetadata })
-    copied[item.path] = destination
+  const created: string[] = []
+  try {
+    for (const [index, item] of paths.entries()) {
+      const object = await env.TIMELINE_IMAGES.get(item.path)
+      if (!object) {
+        await Promise.allSettled(created.map(path => env.TIMELINE_IMAGES.delete(path)))
+        return errorResponse(request, env, 'Uma das imagens não foi encontrada.', 404)
+      }
+      const destination = stagedCopyPath(item.path, target, operationId, index)
+      // Never overwrite an existing file; a collision is a failed operation,
+      // not permission to delete files previously created by another attempt.
+      const result = await env.TIMELINE_IMAGES.put(destination, object.body, {
+        onlyIf: { etagDoesNotMatch: '*' },
+        httpMetadata: object.httpMetadata,
+        customMetadata: object.customMetadata,
+      })
+      if (result === null) {
+        await Promise.allSettled(created.map(path => env.TIMELINE_IMAGES.delete(path)))
+        return errorResponse(request, env, 'Uma imagem de destino já existe.', 409)
+      }
+      created.push(destination)
+      copied[item.path] = destination
+    }
+    return jsonResponse(request, env, { paths: copied })
+  } catch {
+    await Promise.allSettled(created.map(path => env.TIMELINE_IMAGES.delete(path)))
+    return errorResponse(request, env, 'Não foi possível copiar as imagens.', 500)
   }
-  return jsonResponse(request, env, { paths: copied })
 }
 
 function createBrowserImageHeaders(request: Request, env: Env, objectHeaders: Headers) {

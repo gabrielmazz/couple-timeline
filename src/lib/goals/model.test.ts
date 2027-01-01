@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { filterGoals, goalProgress, goalSchema, newGoalValues, validateGoalYear, type YearlyGoal } from './model'
+import { filterGoals, goalProgress, goalSchema, goalStepProgress, normalizeGoal, responsibleLabel, newGoalValues, validateGoalYear, type YearlyGoal } from './model'
 
 const goal = (id: string, title: string, completed: boolean, month: number | null): YearlyGoal => ({
   ...newGoalValues(), id, title, completed, target_month: month,
@@ -23,4 +23,13 @@ describe('metas anuais', () => {
     expect(validateGoalYear(2027)).toBe(2027)
     expect(() => validateGoalYear(2027.5)).toThrow()
   })
+})
+
+it('mantém metas antigas e valida etapas e responsável',()=>{
+  const legacy=goal('a','Viajar',false,null); legacy.steps=undefined as never; legacy.responsible=undefined as never; legacy.calendar_entry_id=undefined as never
+  expect(normalizeGoal(legacy)).toMatchObject({steps:[],responsible:'both',calendar_entry_id:null})
+  expect(goalStepProgress({...legacy,steps:[{title:'Comprar passagens',completed:true},{title:'Fazer reservas',completed:false}]})).toEqual({done:1,total:2,percent:50})
+  expect(goalSchema.safeParse({...newGoalValues(),title:'Viajar',steps:Array.from({length:9},()=>({title:'Etapa',completed:false}))}).success).toBe(false)
+  expect(responsibleLabel('creator','partner','owner')).toBe('Seu par')
+  expect(responsibleLabel('other','partner','owner')).toBe('Você')
 })

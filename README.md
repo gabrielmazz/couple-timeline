@@ -65,6 +65,8 @@ npm run build
 
 Os testes de regras em `tests/firestore-rules.mjs` precisam do emulador Firestore.
 
+O CI também valida os vínculos entre módulos e privacidade, a paginação e os fluxos com duas contas usando exclusivamente o projeto de emulador `demo-couple-test`. Veja [a revisão NS14](docs/EVOLUCAO-NS14.md).
+
 ## Funcionalidades
 
 - Autenticação Firebase com cadastro, login e recuperação dos usuários importados.

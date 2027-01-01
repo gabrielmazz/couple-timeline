@@ -1,0 +1,53 @@
+.couple-page-hero, .couple-summary-card {
+  color: var(--app-text);
+  background: var(--app-panel-solid);
+  border-color: var(--app-border);
+}
+.couple-page-hero {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--app-panel-solid), var(--palette-blush) 7%), var(--app-panel-solid));
+}
+.couple-page-hero h1, .couple-summary-card h2, .couple-summary-card h3 {
+  overflow-wrap: anywhere;
+}
+.couple-actions { min-width: 0; flex-wrap: wrap; }
+.couple-actions > .mantine-Button-root { min-height: 44px; }
+.couple-filter-bar { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+.couple-filter-bar > :first-child { flex: 1 1 240px; max-width: 380px; }
+@media (max-width: 600px) {
+  .couple-filter-bar > *, .couple-actions > .mantine-Button-root { width: 100%; max-width: none; }
+}
+
+/* Shared geometry for every planning and memory header. */
+.couple-page-hero h1 {
+  font-family: var(--app-heading-font);
+  font-weight: 400;
+  font-size: clamp(1.75rem, 4vw, 2.6rem);
+  line-height: 1.2;
+  text-wrap: balance;
+}
+.couple-page-hero .mantine-Stack-root,
+.couple-summary-card .mantine-Text-root { min-width: 0; overflow-wrap: anywhere; }
+.couple-page-state { border-style: dashed; }
+.couple-page-state .mantine-Title-root { max-width: 100%; }
+.couple-actions .mantine-Button-root {
+  max-width: 100%;
+  min-height: 44px;
+  height: auto;
+  padding-block: 8px;
+}
+.couple-actions .mantine-Button-label { white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }
+.couple-page-error .mantine-Button-root { min-height: 44px; }
+@media (max-width: 600px) {
+  .couple-page-hero .couple-actions,
+  .couple-page-state .couple-actions { width: 100%; }
+  .future-moments-page .mantine-SegmentedControl-root {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .future-moments-page .mantine-SegmentedControl-label { min-height: 44px; display: flex; align-items: center; justify-content: center; }
+  .gifts-page .mantine-Tabs-tab { min-height: 44px; white-space: normal; text-align: center; }
+  .monthly-plans-page .monthly-plans-month-nav .mantine-ActionIcon-root,
+  .memories-page .mantine-ActionIcon-root { min-width: 44px; min-height: 44px; }
+  .monthly-plans-page .monthly-filter-buttons button { min-height: 44px; }
+  .memories-page .mantine-Tabs-tab { padding-inline: 6px; }
+}

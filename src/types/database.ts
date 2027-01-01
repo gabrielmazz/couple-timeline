@@ -178,6 +178,8 @@ export type CoupleGift = {
 }
 
 export type CoupleCalendarEntry = {
+  /** Reciprocal link for new/reconciled monthly plans. Legacy entries may omit it. */
+  monthly_plan_id?: string | null
   id: string
   couple_id: string
   title: string

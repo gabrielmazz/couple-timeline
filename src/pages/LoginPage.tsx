@@ -15,7 +15,7 @@ import { LogIn } from 'lucide-react'
 import { useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../components/auth/auth-context'
-import { signInWithEmailAndPassword } from 'firebase/auth'
+import { sendPasswordResetEmail, signInWithEmailAndPassword } from 'firebase/auth'
 import { firebaseAuth } from '../lib/firebase/client'
 
 type LoginForm = {
@@ -28,6 +28,7 @@ export function LoginPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const [submitting, setSubmitting] = useState(false)
+  const [resetting, setResetting] = useState(false)
   const form = useForm<LoginForm>({
     initialValues: { email: '', password: '' },
     validate: {
@@ -65,6 +66,24 @@ export function LoginPage() {
     }
   }
 
+  async function handlePasswordReset() {
+    if (form.validateField('email').hasError) return
+    setResetting(true)
+    try {
+      await sendPasswordResetEmail(firebaseAuth, form.values.email.trim())
+      notifications.show({ color: 'green', title: 'Recuperação de senha', message: 'Se houver uma conta com este e-mail, você receberá instruções para redefinir sua senha.' })
+    } catch (error) {
+      const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : null
+      if (code === 'auth/user-not-found') {
+        notifications.show({ color: 'green', title: 'Recuperação de senha', message: 'Se houver uma conta com este e-mail, você receberá instruções para redefinir sua senha.' })
+      } else {
+        notifications.show({ color: 'red', title: 'Não foi possível solicitar a recuperação', message: 'Verifique sua conexão ou aguarde alguns minutos para tentar novamente.' })
+      }
+    } finally {
+      setResetting(false)
+    }
+  }
+
   return (
     <Container size={500} py={{ base: 32, sm: 72 }} className="auth-page">
       <Paper className="glass-panel auth-panel" radius={8} p={{ base: 'lg', sm: 'xl' }} withBorder>
@@ -77,7 +96,10 @@ export function LoginPage() {
             </Stack>
             <TextInput label="E-mail" type="email" autoComplete="email" required {...form.getInputProps('email')} />
             <PasswordInput label="Senha" autoComplete="current-password" required {...form.getInputProps('password')} />
-            <Button type="submit" color="pink" loading={submitting} leftSection={<LogIn size={17} />}>
+            <Button type="button" variant="subtle" color="pink" onClick={handlePasswordReset} loading={resetting} disabled={submitting}>
+              Esqueci minha senha
+            </Button>
+            <Button type="submit" color="pink" loading={submitting} disabled={resetting} leftSection={<LogIn size={17} />}>
               Entrar
             </Button>
             <Text size="sm" c="dimmed">

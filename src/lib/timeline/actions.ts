@@ -1,9 +1,10 @@
 import { z } from 'zod'
-import { collection, doc, getDoc, getDocs, query, runTransaction, setDoc, where, writeBatch } from 'firebase/firestore'
+import { collection, doc, getDoc, getDocFromServer, getDocs, query, runTransaction, setDoc, where, writeBatch } from 'firebase/firestore'
 import { firebaseAuth, firestore } from '../firebase/client'
 import { getYearFromDate } from '../utils'
 import { copyEventImages, removeEventImages, uploadEventImages } from './storage'
-import { getCouple, getUserTimelineTree, requireUser } from './queries'
+import { runStagedMediaMutation, tryMediaCleanup } from './media-staging'
+import { getCouple, getUserTimelineContext, requireUser } from './queries'
 import type { Couple, FutureMoment, CoupleMonthlyPlan, TimelineEvent, TimelineEventComment, TimelineEventCommentReaction, TimelinePhoto, TimelineVisibility } from '../../types/database'
 
 export const eventCategories = [
@@ -114,6 +115,7 @@ export type UpdateChildTimelineInput = {
 export type CreateEventInput = z.infer<typeof eventSchema> & {
   files: File[]
   coverFileIndex: number
+  operationId?: string
 }
 
 export type UpdateEventInput = z.infer<typeof eventSchema> & {
@@ -163,7 +165,7 @@ function eventValues(parsed: z.infer<typeof eventSchema>, userId: string, id: st
 export async function createCouple(input: CreateCoupleInput) {
   const user = await requireUser()
   const parsed = coupleSchema.parse(input)
-  const tree = await getUserTimelineTree()
+  const tree = await getUserTimelineContext()
   const id = crypto.randomUUID()
   const now = new Date().toISOString()
   const timeline: Couple = {
@@ -198,7 +200,7 @@ export async function createCouple(input: CreateCoupleInput) {
 export async function addCoupleMemberByEmail(input: AddCoupleMemberInput) {
   const user = await requireUser()
   const parsed = addMemberSchema.parse(input)
-  const tree = await getUserTimelineTree()
+  const tree = await getUserTimelineContext()
   if (!tree || tree.root.id !== parsed.coupleId || tree.memberRole !== 'owner') {
     throw new Error('Apenas o proprietário pode convidar alguém para este relacionamento.')
   }
@@ -302,7 +304,7 @@ export async function toggleTimelineEventCommentReaction(input: ToggleEventComme
 export async function updateChildTimeline(input: UpdateChildTimelineInput) {
   await requireUser()
   const name = coupleSchema.shape.name.parse(input.name)
-  const tree = await getUserTimelineTree()
+  const tree = await getUserTimelineContext()
   if (!tree || tree.memberRole !== 'owner' || !tree.children.some((item) => item.id === input.timelineId)) {
     throw new Error('Você não tem permissão para editar esta timeline vinculada.')
   }
@@ -330,7 +332,7 @@ async function loadEventDeletionPlan(events: TimelineEvent[]): Promise<EventDele
     return { photos, comments }
   }))
   const comments = perEvent.flatMap((item) => item.comments)
-  const tree = await getUserTimelineTree()
+  const tree = await getUserTimelineContext()
   const coupleIds = [...new Set([
     ...events.map((event) => event.couple_id),
     ...(tree ? [tree.root.id, ...tree.children.map((item) => item.id)] : []),
@@ -356,6 +358,7 @@ function assertBatchLimit(count: number) {
 
 function addEventDeletionToBatch(
   batch: ReturnType<typeof writeBatch>,
+  rootId: string,
   eventIds: string[],
   plan: EventDeletionPlan,
   deletedFutureIds = new Set<string>(),
@@ -363,19 +366,25 @@ function addEventDeletionToBatch(
 ) {
   for (const item of plan.reactions) batch.delete(doc(firestore, 'timeline_event_comment_reactions', item.id))
   for (const item of plan.comments) batch.delete(doc(firestore, 'timeline_event_comments', item.id))
-  for (const item of plan.photos) batch.delete(doc(firestore, 'timeline_photos', item.id))
+  for (const item of plan.photos) {
+    batch.delete(doc(firestore, 'couple_memory_favorites', rootId, 'photos', item.id))
+    batch.delete(doc(firestore, 'timeline_photos', item.id))
+  }
   for (const item of plan.future) {
     if (!deletedFutureIds.has(item.id)) batch.update(doc(firestore, 'future_moments', item.id), { completed_event_id: null })
   }
   for (const item of plan.plans) {
     if (!deletedPlanIds.has(item.id)) batch.update(doc(firestore, 'couple_monthly_plans', item.id), { completed_event_id: null })
   }
-  for (const id of eventIds) batch.delete(doc(firestore, 'timeline_events', id))
+  for (const id of eventIds) {
+    batch.delete(doc(firestore, 'couple_memory_locations', rootId, 'events', id))
+    batch.delete(doc(firestore, 'timeline_events', id))
+  }
 }
 
 export async function deleteChildTimeline(timelineId: string) {
   await requireUser()
-  const tree = await getUserTimelineTree()
+  const tree = await getUserTimelineContext()
   if (!tree || tree.memberRole !== 'owner' || !tree.children.some((item) => item.id === timelineId)) {
     throw new Error('Você não tem permissão para excluir esta timeline vinculada.')
   }
@@ -398,10 +407,10 @@ export async function deleteChildTimeline(timelineId: string) {
   ])
   const eventIds = events.map((item) => item.id)
   const plan = await loadEventDeletionPlan(events)
-  assertBatchLimit(1 + eventIds.length + gifts.length + calendar.length + future.length + plans.length +
-    plan.photos.length + plan.comments.length + plan.reactions.length + plan.future.length + plan.plans.length)
+  assertBatchLimit(1 + eventIds.length * 2 + gifts.length + calendar.length + future.length + plans.length +
+    plan.photos.length * 2 + plan.comments.length + plan.reactions.length + plan.future.length + plan.plans.length)
   const batch = writeBatch(firestore)
-  addEventDeletionToBatch(batch, eventIds, plan, new Set(future.map((item) => item.id)), new Set(plans.map((item) => item.id)))
+  addEventDeletionToBatch(batch, tree.root.id, eventIds, plan, new Set(future.map((item) => item.id)), new Set(plans.map((item) => item.id)))
   for (const item of gifts) batch.delete(doc(firestore, 'couple_gifts', item.id))
   for (const item of calendar) batch.delete(doc(firestore, 'couple_calendar_entries', item.id))
   for (const item of future) batch.delete(doc(firestore, 'future_moments', item.id))
@@ -416,21 +425,43 @@ export async function createTimelineEvent(input: CreateEventInput) {
   const parsed = eventSchema.parse(input)
   const { canEdit } = await getCouple(parsed.coupleId)
   if (!canEdit) throw new Error('Você não tem permissão para criar eventos nesta timeline.')
-  const id = crypto.randomUUID()
+  const id = input.operationId ? z.string().uuid().parse(input.operationId) : crypto.randomUUID()
   const now = new Date().toISOString()
-  assertBatchLimit(input.files.length + 1)
-  const paths = await uploadEventImages(parsed.coupleId, id, input.files)
-  const event = eventValues(parsed, user.id, id, now)
-  event.cover_photo_path = paths[input.coverFileIndex] ?? paths[0] ?? null
-  const batch = writeBatch(firestore)
-  batch.set(doc(firestore, 'timeline_events', id), event)
-  paths.forEach((path, position) => {
-    const photoId = crypto.randomUUID()
-    batch.set(doc(firestore, 'timeline_photos', photoId), {
-      id: photoId, event_id: id, storage_path: path, position, caption: null, created_at: now,
+  const eventRef = doc(firestore, 'timeline_events', id)
+  // A repeated submission after a lost acknowledgement must not create a duplicate.
+  if (input.operationId) {
+    const previous = await getDocFromServer(eventRef).catch((error: unknown) => {
+      // The rules intentionally reject reads of missing event documents.
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'permission-denied') return null
+      throw error
     })
+    if (previous?.exists()) {
+      if (previous.data().created_by === user.id && previous.data().couple_id === parsed.coupleId) return id
+      throw new Error('A tentativa anterior já criou um evento. Confira sua timeline antes de continuar.')
+    }
+  }
+  assertBatchLimit(input.files.length + 1)
+  await runStagedMediaMutation({
+    stage: (track) => uploadEventImages(parsed.coupleId, id, input.files, track),
+    commit: (paths) => {
+      const event = eventValues(parsed, user.id, id, now)
+      event.cover_photo_path = paths[input.coverFileIndex] ?? paths[0] ?? null
+      const batch = writeBatch(firestore)
+      batch.set(eventRef, event)
+      paths.forEach((path, position) => {
+        const photoId = crypto.randomUUID()
+        batch.set(doc(firestore, 'timeline_photos', photoId), {
+          id: photoId, event_id: id, storage_path: path, position, caption: null, created_at: now,
+        })
+      })
+      return batch.commit()
+    },
+    verify: async () => {
+      const saved = await getDocFromServer(eventRef)
+      return saved.exists() && saved.data().updated_at === now && saved.data().created_by === user.id
+    },
+    remove: removeEventImages,
   })
-  await batch.commit()
   return id
 }
 
@@ -454,60 +485,72 @@ export async function updateTimelineEvent(input: UpdateEventInput) {
     ...input.existingPhotoOrder.map((id) => remainingById.get(id)).filter((item): item is TimelinePhoto => Boolean(item)),
     ...Array.from(remainingById.values()).filter((item) => !input.existingPhotoOrder.includes(item.id)),
   ]
-  const copied = parsed.sourceCoupleId === parsed.coupleId ? new Map<string, string>() :
-    await copyEventImages(remaining.map((photo) => photo.storage_path), parsed.coupleId)
-  assertBatchLimit(1 + removed.length + remaining.length + input.files.length)
-  const uploadedPaths = await uploadEventImages(parsed.coupleId, input.eventId, input.files)
+  assertBatchLimit(1 + removed.length * 2 + remaining.length + input.files.length)
   const now = new Date().toISOString()
-  const newPhotos = uploadedPaths.map((path, index) => ({
-    id: crypto.randomUUID(), event_id: input.eventId, storage_path: path,
-    position: remaining.length + index, caption: null, created_at: now,
-  }))
-  const selectedExisting = input.coverPhotoPath && remaining.some((item) => item.storage_path === input.coverPhotoPath)
-    ? copied.get(input.coverPhotoPath) ?? input.coverPhotoPath : null
-  const cover = (input.coverFileIndex === null ? null : uploadedPaths[input.coverFileIndex]) ??
-    selectedExisting ?? (remaining[0] ? copied.get(remaining[0].storage_path) ?? remaining[0].storage_path : null) ?? uploadedPaths[0] ?? null
-  await runTransaction(firestore, async (transaction) => {
-    const eventRef = doc(firestore, 'timeline_events', input.eventId)
-    const current = await transaction.get(eventRef)
-    if (!current.exists() || current.data().couple_id !== parsed.sourceCoupleId || current.data().updated_at !== event.updated_at) {
-      throw new Error('O evento foi alterado em outra sessão. Recarregue antes de salvar.')
-    }
-    const photoSnapshots = await Promise.all(photos.map((photo) => transaction.get(doc(firestore, 'timeline_photos', photo.id))))
-    if (photoSnapshots.some((snapshot, index) => !snapshot.exists() || snapshot.data()?.storage_path !== photos[index].storage_path)) {
-      throw new Error('As fotos foram alteradas em outra sessão. Recarregue antes de salvar.')
-    }
-    for (const item of removed) transaction.delete(doc(firestore, 'timeline_photos', item.id))
-    remaining.forEach((item, position) => transaction.update(doc(firestore, 'timeline_photos', item.id), { position, storage_path: copied.get(item.storage_path) ?? item.storage_path }))
-    for (const item of newPhotos) transaction.set(doc(firestore, 'timeline_photos', item.id), item)
-    const next = eventValues(parsed, user.id, event.id, now)
-    transaction.update(eventRef, { ...next, created_by: event.created_by, created_at: event.created_at, cover_photo_path: cover })
+  await runStagedMediaMutation({
+    stage: async (track) => {
+      const copied = parsed.sourceCoupleId === parsed.coupleId ? new Map<string, string>() :
+        await copyEventImages(remaining.map((photo) => photo.storage_path), parsed.coupleId, track)
+      const uploadedPaths = await uploadEventImages(parsed.coupleId, input.eventId, input.files, track)
+      return { copied, uploadedPaths }
+    },
+    commit: async ({ copied, uploadedPaths }) => {
+      const newPhotos = uploadedPaths.map((path, index) => ({
+        id: crypto.randomUUID(), event_id: input.eventId, storage_path: path,
+        position: remaining.length + index, caption: null, created_at: now,
+      }))
+      const selectedExisting = input.coverPhotoPath && remaining.some((item) => item.storage_path === input.coverPhotoPath)
+        ? copied.get(input.coverPhotoPath) ?? input.coverPhotoPath : null
+      const cover = (input.coverFileIndex === null ? null : uploadedPaths[input.coverFileIndex]) ??
+        selectedExisting ?? (remaining[0] ? copied.get(remaining[0].storage_path) ?? remaining[0].storage_path : null) ?? uploadedPaths[0] ?? null
+      await runTransaction(firestore, async (transaction) => {
+        const eventRef = doc(firestore, 'timeline_events', input.eventId)
+        const current = await transaction.get(eventRef)
+        if (!current.exists() || current.data().couple_id !== parsed.sourceCoupleId || current.data().updated_at !== event.updated_at) {
+          throw Object.assign(new Error('O evento foi alterado em outra sessão. Recarregue antes de salvar.'), { code: 'failed-precondition' })
+        }
+        const photoSnapshots = await Promise.all(photos.map((photo) => transaction.get(doc(firestore, 'timeline_photos', photo.id))))
+        if (photoSnapshots.some((snapshot, index) => !snapshot.exists() || snapshot.data()?.storage_path !== photos[index].storage_path)) {
+          throw Object.assign(new Error('As fotos foram alteradas em outra sessão. Recarregue antes de salvar.'), { code: 'failed-precondition' })
+        }
+        for (const item of removed) {
+          transaction.delete(doc(firestore, 'couple_memory_favorites', source.couple.parent_id ?? source.couple.id, 'photos', item.id))
+          transaction.delete(doc(firestore, 'timeline_photos', item.id))
+        }
+        remaining.forEach((item, position) => transaction.update(doc(firestore, 'timeline_photos', item.id), { position, storage_path: copied.get(item.storage_path) ?? item.storage_path }))
+        for (const item of newPhotos) transaction.set(doc(firestore, 'timeline_photos', item.id), item)
+        const next = eventValues(parsed, user.id, event.id, now)
+        transaction.update(eventRef, { ...next, created_by: event.created_by, created_at: event.created_at, cover_photo_path: cover })
+      })
+    },
+    verify: async () => {
+      const saved = await getDocFromServer(doc(firestore, 'timeline_events', input.eventId))
+      return saved.exists() && saved.data().updated_at === now && saved.data().couple_id === parsed.coupleId
+    },
+    remove: removeEventImages,
   })
-  if (removed.length) {
-    try {
-      await removeEventImages(removed.map((item) => item.storage_path))
-    } catch {
-      throw new Error('O evento foi salvo, mas não foi possível remover os arquivos antigos do R2.')
-    }
-  }
+  // Only explicit removals are cleaned. Originals copied to a new timeline
+  // remain recoverable; never erase files with paths shared by legacy records.
+  const remainingPaths = new Set(remaining.map(photo => photo.storage_path))
+  const requested = removed.map(item => item.storage_path).filter(path => !remainingPaths.has(path))
+  const safePaths = requested.filter(path => path.startsWith(`couples/${parsed.sourceCoupleId}/events/${input.eventId}/`))
+  const cleaned = await tryMediaCleanup(safePaths, removeEventImages)
+  return { cleanupPending: !cleaned || safePaths.length !== requested.length }
 }
 
 export async function deleteTimelineEvent(eventId: string) {
   await requireUser()
   const event = await getRow<TimelineEvent>('timeline_events', eventId)
   if (!event) throw new Error('Evento não encontrado.')
-  const { canEdit } = await getCouple(event.couple_id)
+  const { couple, canEdit } = await getCouple(event.couple_id)
   if (!canEdit) throw new Error('Você não tem permissão para excluir este evento.')
   const plan = await loadEventDeletionPlan([event])
-  assertBatchLimit(1 + plan.photos.length + plan.comments.length + plan.reactions.length + plan.future.length + plan.plans.length)
+  assertBatchLimit(2 + plan.photos.length * 2 + plan.comments.length + plan.reactions.length + plan.future.length + plan.plans.length)
   const batch = writeBatch(firestore)
-  addEventDeletionToBatch(batch, [eventId], plan)
+  addEventDeletionToBatch(batch, couple.parent_id ?? couple.id, [eventId], plan)
   await batch.commit()
-  if (plan.photos.length) {
-    try {
-      await removeEventImages(plan.photos.map((item) => item.storage_path))
-    } catch {
-      throw new Error('O evento foi excluído, mas não foi possível remover os arquivos do R2.')
-    }
-  }
+  const requested = plan.photos.map(item => item.storage_path)
+  const safePaths = requested.filter(path => path.startsWith(`couples/${event.couple_id}/events/${eventId}/`))
+  const cleaned = await tryMediaCleanup(safePaths, removeEventImages)
+  return { cleanupPending: !cleaned || safePaths.length !== requested.length }
 }

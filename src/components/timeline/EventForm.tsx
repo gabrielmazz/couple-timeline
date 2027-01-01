@@ -17,16 +17,20 @@ import { DateInput } from '@mantine/dates'
 import { useForm } from '@mantine/form'
 import { notifications } from '@mantine/notifications'
 import { CalendarHeart, Save } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { useBlocker, useNavigate } from 'react-router-dom'
 import {
 	createTimelineEvent,
 	eventCategories,
 	updateTimelineEvent,
 } from '../../lib/timeline/actions'
 import { getErrorMessage, getYearFromDate } from '../../lib/utils'
+import { todayDate } from '../../lib/future/firestore-event'
+import { eventDateMonthKey, linkedTimelinesForEventDate, parseEventDateInput } from '../../lib/timeline/event-destinations'
 import type { TimelineEvent } from '../../types/database'
 import type { EventFormModel, EventTimelineDestination, TimelinePhotoWithUrl } from '../../types/timeline'
+import { useAuth } from '../auth/auth-context'
+import { beforeSignOutEvent, eventDraftStorage, readEventDraft, removeEventDraft, saveEventDraft } from '../../lib/timeline/event-drafts'
 import { PhotoUploader } from './PhotoUploader'
 
 type EditableEvent = TimelineEvent & {
@@ -45,7 +49,13 @@ export function EventForm({
 	loadingTimelineDestinations?: boolean
 }) {
 	const navigate = useNavigate()
+	const { user } = useAuth()
+	const allowLeaving = useRef(false)
+	const operationId = useRef<string | null>(null)
+	const draftScope = { userId: user?.id ?? '', coupleId, eventId: event?.id, revision: event?.updated_at }
+	const [draftAvailable, setDraftAvailable] = useState(() => Boolean(user && readEventDraft(eventDraftStorage(), draftScope)))
 	const [targetTimelineId, setTargetTimelineId] = useState<string | null>(event?.couple_id ?? null)
+	const [clearedTimelineForDate, setClearedTimelineForDate] = useState(false)
 	const [files, setFiles] = useState<File[]>([])
 	const [removedPhotoIds, setRemovedPhotoIds] = useState<string[]>([])
 	const [existingPhotoOrder, setExistingPhotoOrder] = useState<string[]>(
@@ -58,7 +68,7 @@ export function EventForm({
 		initialValues: {
 			title: event?.title ?? '',
 			subtitle: event?.subtitle ?? '',
-			eventDate: event?.event_date ?? new Date().toISOString().slice(0, 10),
+			eventDate: event?.event_date ?? todayDate(),
 			locationName: event?.location_name ?? '',
 			eventTime: event?.event_time ?? '',
 			category: event?.category ?? '',
@@ -71,7 +81,7 @@ export function EventForm({
 			title: (value) => (value.trim().length < 2 ? 'Informe um título.' : null),
 			subtitle: (value) =>
 				value.trim().length > 160 ? 'Use até 160 caracteres.' : null,
-			eventDate: (value) => (!value ? 'Informe uma data.' : null),
+			eventDate: (value) => (!eventDateMonthKey(value) ? 'Informe uma data válida.' : null),
 			locationName: (value) =>
 				value.trim().length > 120 ? 'Use até 120 caracteres.' : null,
 			eventTime: (value) =>
@@ -97,31 +107,73 @@ export function EventForm({
 		},
 	})
 	const rootTimelineId = timelineDestinations.find((timeline) => timeline.parent_id === null)?.id ?? coupleId
-	const linkedTimelineDestinations = timelineDestinations.filter((timeline) => timeline.parent_id !== null)
+	const existingLink = event ? { coupleId: event.couple_id, eventDate: event.event_date } : undefined
+	const linkedTimelineDestinations = linkedTimelinesForEventDate(timelineDestinations, form.values.eventDate, existingLink)
+	const eventMonth = eventDateMonthKey(form.values.eventDate)
+	const periodLabel = eventMonth ? `${eventMonth.slice(5, 7)}/${eventMonth.slice(0, 4)}` : null
 	const selectedTimelineId = linkedTimelineDestinations.some((timeline) => timeline.id === targetTimelineId)
 		? targetTimelineId
 		: null
-	const destinationTimelineId = selectedTimelineId ?? rootTimelineId
 	const hasUnsavedChanges = form.isDirty() || files.length > 0 || removedPhotoIds.length > 0 ||
 		targetTimelineId !== (event?.couple_id ?? null) || coverPhotoPath !== (event?.cover_photo_path ?? null) ||
-		existingPhotoOrder.some((id, index) => id !== event?.photos[index]?.id)
+		existingPhotoOrder.some((id, index) => id !== event?.photos[index]?.id) || coverFileIndex !== null
+
+	const blocker = useBlocker(() => !allowLeaving.current && (hasUnsavedChanges || saving))
 
 	useEffect(() => {
-		if (!hasUnsavedChanges || saving) return
+		if (blocker.state !== 'blocked') return
+		if (!saving && window.confirm('Sair desta tela e descartar as alterações não salvas?')) blocker.proceed()
+		else blocker.reset()
+	}, [blocker, saving])
+
+	useEffect(() => {
+		if (!hasUnsavedChanges && !saving) return
 		const warnBeforeLeaving = (e: BeforeUnloadEvent) => {
-			e.preventDefault()
+			if (!allowLeaving.current) { e.preventDefault(); e.returnValue = '' }
+		}
+		const warnBeforeSignOut = (e: Event) => {
+			if (saving || !window.confirm('Sair da conta e descartar as alterações não salvas?')) e.preventDefault()
+			else allowLeaving.current = true
 		}
 		window.addEventListener('beforeunload', warnBeforeLeaving)
-		return () => window.removeEventListener('beforeunload', warnBeforeLeaving)
+		window.addEventListener(beforeSignOutEvent, warnBeforeSignOut)
+		return () => {
+			window.removeEventListener('beforeunload', warnBeforeLeaving)
+			window.removeEventListener(beforeSignOutEvent, warnBeforeSignOut)
+		}
 	}, [hasUnsavedChanges, saving])
 
 	function cancelEditing() {
-		if (!hasUnsavedChanges || window.confirm('Descartar as alterações deste evento?')) {
-			navigate(`/timeline/${coupleId}`)
-		}
+		navigate(`/timeline/${coupleId}`)
+	}
+
+	function saveDraft() {
+		if (!user) return
+		if (saveEventDraft(eventDraftStorage(), draftScope, form.getValues(), targetTimelineId)) {
+			setDraftAvailable(true)
+			notifications.show({ color: 'green', title: 'Rascunho salvo nesta aba', message: 'Somente as informações de texto foram guardadas.' })
+		} else notifications.show({ color: 'red', title: 'Rascunho não salvo', message: 'Verifique os limites dos campos e as configurações de armazenamento do navegador.' })
+	}
+
+	function restoreDraft() {
+		if (!user || (hasUnsavedChanges && !window.confirm('Substituir os textos atuais pelo rascunho?'))) return
+		const draft = readEventDraft(eventDraftStorage(), draftScope)
+		if (!draft) { setDraftAvailable(false); return }
+		const { timelineId, category, ...fields } = draft
+		form.setValues({ ...fields, category: eventCategories.includes(category as typeof eventCategories[number]) ? category as EventFormModel['category'] : '' })
+		setTargetTimelineId(timelineId)
+	}
+
+	function discardDraft() {
+		removeEventDraft(eventDraftStorage(), draftScope)
+		setDraftAvailable(false)
 	}
 
 	async function handleSubmit(values: EventFormModel) {
+		if (loadingTimelineDestinations || !eventDateMonthKey(values.eventDate)) return
+		// Recompute from submitted values so a stale selection can never be sent.
+		const eligible = linkedTimelinesForEventDate(timelineDestinations, values.eventDate, existingLink)
+		const destinationTimelineId = eligible.some(timeline => timeline.id === targetTimelineId) ? targetTimelineId! : rootTimelineId
 		if (!event && files.length === 0) {
 			notifications.show({
 				color: 'red',
@@ -134,8 +186,9 @@ export function EventForm({
 		setSaving(true)
 
 		try {
+			let cleanupPending = false
 			if (event) {
-				await updateTimelineEvent({
+				const result = await updateTimelineEvent({
 					coupleId: destinationTimelineId,
 					sourceCoupleId: coupleId,
 					eventId: event.id,
@@ -154,8 +207,11 @@ export function EventForm({
 					coverPhotoPath,
 					coverFileIndex,
 				})
+				cleanupPending = result.cleanupPending
 			} else {
+				operationId.current ??= crypto.randomUUID()
 				await createTimelineEvent({
+					operationId: operationId.current,
 					coupleId: destinationTimelineId,
 					title: values.title,
 					subtitle: values.subtitle,
@@ -172,10 +228,12 @@ export function EventForm({
 			}
 
 			notifications.show({
-				color: 'green',
+				color: cleanupPending ? 'yellow' : 'green',
 				title: event ? 'Evento atualizado' : 'Evento criado',
-				message: 'A timeline já está com as novas informações.',
+				message: cleanupPending ? 'A timeline foi salva. Alguns arquivos ainda aguardam limpeza.' : 'A timeline já está com as novas informações.',
 			})
+			discardDraft()
+			allowLeaving.current = true
 			navigate(`/timeline/${destinationTimelineId}`)
 		} catch (error) {
 			notifications.show({
@@ -192,7 +250,7 @@ export function EventForm({
 	const visiblePhotos = (event?.photos ?? []).filter((photo) => !removedPhotoIds.includes(photo.id))
 	return (
 		<Paper className="glass-panel" radius={8} p={{ base: 'md', sm: 'xl' }} withBorder>
-			<form onSubmit={form.onSubmit(handleSubmit)}>
+			<form onSubmit={(e) => form.onSubmit(handleSubmit)(e)}>
 				<Stack gap="xl">
 					<Group justify="space-between" align="flex-start" gap="lg">
 						<Stack gap={4}>
@@ -205,6 +263,16 @@ export function EventForm({
 							Cancelar
 						</Button>
 					</Group>
+
+					{user && (
+						<Stack gap="xs">
+							<Text size="xs" c="dimmed">O rascunho é opcional e permanece apenas nesta aba; fotos, links e credenciais não são guardados.</Text>
+							<Group gap="xs">
+								<Button type="button" variant="light" size="xs" onClick={saveDraft} disabled={saving || !hasUnsavedChanges}>Salvar rascunho nesta aba</Button>
+								{draftAvailable && <><Button type="button" variant="subtle" size="xs" onClick={restoreDraft} disabled={saving}>Restaurar rascunho</Button><Button type="button" variant="subtle" color="red" size="xs" onClick={discardDraft} disabled={saving}>Excluir rascunho</Button></>}
+							</Group>
+						</Stack>
+					)}
 
 					<Divider
 						label="Informações principais"
@@ -232,6 +300,7 @@ export function EventForm({
 							label="Data do evento"
 							placeholder="Escolha a data"
 							valueFormat="DD/MM/YYYY"
+							dateParser={parseEventDateInput}
 							locale="pt-br"
 							clearable={false}
 							required
@@ -239,6 +308,10 @@ export function EventForm({
 							onChange={(value) => {
 								const eventDate = value ?? ''
 								form.setFieldValue('eventDate', eventDate)
+								if (selectedTimelineId && !linkedTimelinesForEventDate(timelineDestinations, eventDate, existingLink).some(timeline => timeline.id === selectedTimelineId)) {
+									setTargetTimelineId(null)
+									setClearedTimelineForDate(true)
+								}
 							}}
 							error={form.errors.eventDate}
 						/>
@@ -283,18 +356,19 @@ export function EventForm({
 
 					<Select
 						label="Adicionar a uma timeline vinculada"
-						description="Se não selecionar nenhuma, o evento ficará somente na timeline principal."
-						placeholder="Nenhuma timeline vinculada"
+						description={periodLabel ? `Timelines de ${periodLabel}. Sem vínculo, o evento fica na timeline principal.` : 'Informe a data do evento para consultar as timelines vinculadas.'}
+						placeholder={!periodLabel ? 'Selecione a data do evento' : linkedTimelineDestinations.length === 0 ? 'Nenhuma timeline neste mês' : 'Nenhuma timeline vinculada'}
 						data={linkedTimelineDestinations.map((timeline) => ({
 							value: timeline.id,
-							label: timeline.name,
+							label: timeline.existingOutsidePeriod ? `${timeline.name} (vínculo atual fora do período)` : timeline.name,
 						}))}
 						value={selectedTimelineId}
-						onChange={setTargetTimelineId}
-						disabled={loadingTimelineDestinations || linkedTimelineDestinations.length === 0}
+						onChange={(value) => { setTargetTimelineId(value); setClearedTimelineForDate(false) }}
+						disabled={saving || loadingTimelineDestinations || linkedTimelineDestinations.length === 0}
 						loading={loadingTimelineDestinations}
 						clearable
 					/>
+					{clearedTimelineForDate && <Alert color="yellow" variant="light">A timeline selecionada não pertence ao novo mês. Escolha um vínculo disponível ou salve o evento na timeline principal.</Alert>}
 
 					<TagsInput
 						label="Tags"

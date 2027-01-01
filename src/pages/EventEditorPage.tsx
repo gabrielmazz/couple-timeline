@@ -1,13 +1,9 @@
 import { Alert, Button, Container, Group, Loader, Stack } from '@mantine/core'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { useAppBackground } from '../components/layout/AppBackgroundContext'
 import { EventForm } from '../components/timeline/EventForm'
-import { getPhotoBackgroundImages } from '../lib/timeline/background'
 import {
 	fetchEventForEdit,
-	fetchTimelineTreeBackgroundImages,
-	getCouple,
 	getEventTimelineDestinations,
 } from '../lib/timeline/queries'
 import { getErrorMessage } from '../lib/utils'
@@ -20,18 +16,12 @@ type EditableEvent = TimelineEvent & {
 
 export function EventEditorPage({ mode }: { mode: 'create' | 'edit' }) {
   const { coupleId, eventId } = useParams()
-  const { backgroundImages, setBackgroundImages, loadCachedBackgroundImages } = useAppBackground()
-  const backgroundImagesRef = useRef(backgroundImages)
 	const destinationRequestRef = useRef(0)
 	const [event, setEvent] = useState<EditableEvent | undefined>(undefined)
 	const [eventTimelineDestinations, setEventTimelineDestinations] = useState<EventTimelineDestination[]>([])
   const [loadingTimelineDestinations, setLoadingTimelineDestinations] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    backgroundImagesRef.current = backgroundImages
-  }, [backgroundImages])
 
 	const loadTimelineDestinations = useCallback(async () => {
 		const requestId = ++destinationRequestRef.current
@@ -73,16 +63,8 @@ export function EventEditorPage({ mode }: { mode: 'create' | 'edit' }) {
 
     try {
 			if (mode === 'create') {
-				const { couple, canEdit } = await getCouple(coupleId)
-
-        if (!canEdit) {
-          throw new Error('Você não tem permissão para criar eventos nesta timeline.')
-				}
-
-				const rootId = couple.parent_id ?? couple.id
-
+				setEvent(undefined)
 				await loadTimelineDestinations()
-				loadCachedBackgroundImages(`timeline-tree:${rootId}`, () => fetchTimelineTreeBackgroundImages(rootId))
       } else {
         if (!eventId) {
           throw new Error('Evento inválido.')
@@ -92,16 +74,13 @@ export function EventEditorPage({ mode }: { mode: 'create' | 'edit' }) {
 
         setEvent(editableEvent)
 			await loadTimelineDestinations()
-        if (backgroundImagesRef.current.length === 0) {
-          setBackgroundImages(getPhotoBackgroundImages(editableEvent.photos))
-        }
       }
     } catch (loadError) {
       setError(getErrorMessage(loadError, 'Não foi possível carregar o formulário.'))
     } finally {
       setLoading(false)
     }
-	}, [coupleId, eventId, loadCachedBackgroundImages, loadTimelineDestinations, mode, setBackgroundImages])
+	}, [coupleId, eventId, loadTimelineDestinations, mode])
 
   useEffect(() => {
     const timer = window.setTimeout(() => {

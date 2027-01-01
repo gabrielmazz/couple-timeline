@@ -20,7 +20,7 @@ export const giftCategories = [
 
 const giftSchema = z.object({
   coupleId: z.string().uuid(),
-  recipientId: z.string().uuid(),
+  recipientId: z.string().min(1).max(128).refine(value => !value.includes('/')),
   title: z.string().trim().min(2, 'Informe um nome com pelo menos 2 caracteres.').max(120, 'Use até 120 caracteres.'),
   description: z.string().trim().max(1000, 'Use até 1000 caracteres.').nullable(),
   imageUrl: z
@@ -58,11 +58,13 @@ export type GiftInput = z.infer<typeof giftSchema>
 
 export type UpdateGiftInput = GiftInput & {
   giftId: string
+  privateSurprise?: boolean
 }
 
 export type UpdateGiftStatusInput = {
   giftId: string
   status: GiftStatus
+  privateSurprise?: boolean
 }
 
 function toDatabaseInput(input: GiftInput) {
@@ -90,7 +92,10 @@ export async function createGift(input: GiftInput) {
   const values = toDatabaseInput(input)
   const now = new Date().toISOString()
   const data: CoupleGift = { id: crypto.randomUUID(), ...values, created_by: user.id, created_at: now, updated_at: now }
-  await setDoc(doc(firestore, 'couple_gifts', data.id), data)
+  if (data.is_surprise && (data.recipient_id === user.id || data.status === 'received')) {
+    throw new Error('Crie a surpresa para seu par antes da entrega.')
+  }
+  await setDoc(doc(firestore, data.is_surprise ? 'couple_surprise_gifts' : 'couple_gifts', data.id), data)
   return data
 }
 
@@ -101,33 +106,45 @@ export async function updateGift(input: UpdateGiftInput) {
   void coupleId
   void recipientId
   return runTransaction(firestore, async (tx) => {
-    const ref = doc(firestore, 'couple_gifts', giftId)
+    const ref = doc(firestore, input.privateSurprise ? 'couple_surprise_gifts' : 'couple_gifts', giftId)
     const current = (await tx.get(ref)).data() as CoupleGift | undefined
     if (!current || current.created_by !== user.id) throw new Error('Presente não encontrado ou sem permissão.')
-    const data = { ...current, ...values, updated_at: new Date().toISOString() }
+    if (input.privateSurprise && (!values.is_surprise || values.status === 'received')) {
+      throw new Error('Use a ação de revelar quando o presente for entregue.')
+    }
+    const data = { ...current, ...values, is_surprise: current.is_surprise ?? false, updated_at: new Date().toISOString() }
     tx.set(ref, data)
     return data
   })
 }
 
-export async function deleteGift(giftId: string) {
+export async function deleteGift(giftId: string, privateSurprise = false) {
   const user = await requireUser()
   const parsedGiftId = giftIdSchema.parse(giftId)
   await runTransaction(firestore, async (tx) => {
-    const ref = doc(firestore, 'couple_gifts', parsedGiftId)
+    const ref = doc(firestore, privateSurprise ? 'couple_surprise_gifts' : 'couple_gifts', parsedGiftId)
     const current = (await tx.get(ref)).data() as CoupleGift | undefined
     if (!current || current.created_by !== user.id) throw new Error('Presente não encontrado ou sem permissão.')
     tx.delete(ref)
   })
 }
 
-export async function updateGiftStatus({ giftId, status }: UpdateGiftStatusInput) {
+export async function updateGiftStatus({ giftId, status, privateSurprise = false }: UpdateGiftStatusInput) {
   const user = await requireUser()
   const parsedGiftId = giftIdSchema.parse(giftId)
   await runTransaction(firestore, async (tx) => {
-    const ref = doc(firestore, 'couple_gifts', parsedGiftId)
+    const ref = doc(firestore, privateSurprise ? 'couple_surprise_gifts' : 'couple_gifts', parsedGiftId)
     const current = (await tx.get(ref)).data() as CoupleGift | undefined
     if (!current || (current.created_by !== user.id && status === 'wanted')) throw new Error('Você não pode alterar o status deste presente.')
+    if (privateSurprise && current.created_by !== user.id) throw new Error('Você não pode revelar esta surpresa.')
+    if (privateSurprise && status === 'received') {
+      const publishedRef = doc(firestore, 'couple_gifts', parsedGiftId)
+      // Rules allow reading only existing public documents. Use set with the
+      // same id: immutable ownership on updates prevents overwriting others.
+      tx.set(publishedRef, { ...current, status, updated_at: new Date().toISOString() })
+      tx.delete(ref)
+      return
+    }
     tx.update(ref, { status, updated_at: new Date().toISOString() })
   })
 }

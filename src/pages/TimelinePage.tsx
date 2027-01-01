@@ -1,12 +1,11 @@
 import { Alert, Button, Card, Container, Group, Loader, SimpleGrid, Stack, Text } from '@mantine/core'
 import { RefreshCcw } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { useAppBackground } from '../components/layout/AppBackgroundContext'
+import { useAuth } from '../components/auth/auth-context'
 import { TimelineView } from '../components/timeline/TimelineView'
 import Counter from '../components/ui/Counter'
-import { getTimelineBackgroundImages } from '../lib/timeline/background'
-import { fetchTimeline, fetchTimelineEventPhotos } from '../lib/timeline/queries'
+import { fetchTimeline, fetchTimelineEventPhotos, watchTimelineWindow } from '../lib/timeline/queries'
 import { getErrorMessage, getRelationshipDays } from '../lib/utils'
 import type { TimelineCursor, TimelineFilters, TimelinePage as TimelinePageData } from '../types/timeline'
 
@@ -21,6 +20,8 @@ function getInitialFilters(): TimelineFilters {
 }
 
 type TimelineLoadRequest = {
+	silent?: boolean
+	visibleCount?: number
 	append?: boolean
 	cursor?: TimelineCursor | null
 	filters: TimelineFilters
@@ -28,7 +29,12 @@ type TimelineLoadRequest = {
 
 export function TimelinePage() {
 	const { coupleId } = useParams()
-	const { backgroundImages, setBackgroundImages } = useAppBackground()
+	const { user, loading } = useAuth()
+	if (loading) return <Group justify="center" py={96}><Loader color="pink" /></Group>
+	return <TimelinePageContent key={`${user?.id ?? 'anonymous'}:${coupleId}`} coupleId={coupleId} />
+}
+
+function TimelinePageContent({ coupleId }: { coupleId: string | undefined }) {
 	const [payload, setPayload] = useState<TimelinePageData | null>(null)
 	const [filters, setFilters] = useState<TimelineFilters>(getInitialFilters)
 	const [loading, setLoading] = useState(true)
@@ -36,8 +42,11 @@ export function TimelinePage() {
 	const [error, setError] = useState<string | null>(null)
 	const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
 	const requestIdRef = useRef(0)
+	const payloadRef = useRef<TimelinePageData | null>(null)
+	const pendingRef = useRef(false)
+	const appliedFiltersRef = useRef<TimelineFilters | null>(null)
 
-	const loadTimeline = useCallback(async ({ filters: nextFilters, cursor = null, append = false }: TimelineLoadRequest) => {
+	const loadTimeline = useCallback(async ({ filters: nextFilters, cursor = null, append = false, silent = false, visibleCount = 12 }: TimelineLoadRequest) => {
 		if (!coupleId) {
 			setError('Timeline inválida.')
 			setLoading(false)
@@ -45,35 +54,46 @@ export function TimelinePage() {
 		}
 
 		const requestId = requestIdRef.current + 1
+		pendingRef.current = true
 		requestIdRef.current = requestId
 
 		if (append) {
 			setLoadingMore(true)
 			setLoadMoreError(null)
-		} else {
+		} else if (!silent) {
 			setLoading(true)
 		}
 
-		setError(null)
+		if (!silent) setError(null)
 
 		try {
-			const page = await fetchTimeline(coupleId, { filters: nextFilters, cursor })
+			const firstPage = await fetchTimeline(coupleId, { filters: nextFilters, cursor, knownYears: append ? payloadRef.current?.years : undefined })
+			let page = firstPage
+			// On realtime invalidation, keep the number of loaded rows instead
+			// of jumping the user's scroll position back to its initial page.
+			while (silent && page.events.length < visibleCount && page.nextCursor) {
+				if (requestId !== requestIdRef.current) return
+				const nextPage = await fetchTimeline(coupleId, { filters: nextFilters, cursor: page.nextCursor, knownYears: firstPage.years, pageSize: Math.min(48, visibleCount - page.events.length) })
+				page = { ...firstPage, events: [...page.events, ...nextPage.events], nextCursor: nextPage.nextCursor }
+			}
 
 			if (requestId !== requestIdRef.current) {
 				return
 			}
 
+			appliedFiltersRef.current = nextFilters
 			setFilters(nextFilters)
-			setPayload((currentPayload) =>
-				append && currentPayload
+			const previousPayload = payloadRef.current
+			const nextPayload = append && previousPayload
 					? {
 						...page,
-						events: [...currentPayload.events, ...page.events],
-						years: currentPayload.years,
-						currentMonthEventCount: currentPayload.currentMonthEventCount,
+						events: [...new Map([...previousPayload.events, ...page.events].map(event => [event.id, event])).values()],
+						years: previousPayload.years,
+						currentMonthEventCount: previousPayload.currentMonthEventCount,
 					}
-					: page,
-			)
+					: page
+			payloadRef.current = nextPayload
+			setPayload(nextPayload)
 		} catch (loadError) {
 			if (requestId !== requestIdRef.current) {
 				return
@@ -81,12 +101,14 @@ export function TimelinePage() {
 
 			if (append) {
 				setLoadMoreError(getErrorMessage(loadError, 'Não foi possível carregar mais momentos.'))
-			} else {
+			} else if (!silent) {
+				payloadRef.current = null
 				setPayload(null)
 				setError(getErrorMessage(loadError, 'Não foi possível carregar a timeline.'))
 			}
 		} finally {
 			if (requestId === requestIdRef.current) {
+				pendingRef.current = false
 				setLoading(false)
 				setLoadingMore(false)
 			}
@@ -98,28 +120,41 @@ export function TimelinePage() {
 			void loadTimeline({ filters: getInitialFilters() })
 		}, 0)
 
-		return () => window.clearTimeout(timer)
+		return () => { window.clearTimeout(timer); requestIdRef.current += 1; pendingRef.current = false }
 	}, [loadTimeline])
 
-	const timelineBackgroundImages = useMemo(() => {
-		if (!payload) {
-			return []
+	const watchedCount = Math.max(payload?.events.length ?? 0, 12)
+	const yearsKey = JSON.stringify(payload?.years ?? [])
+	const hasPayload = Boolean(payload)
+	useEffect(() => {
+		if (!coupleId || !hasPayload) return
+		let active = true
+		let queued: ReturnType<typeof window.setTimeout> | undefined
+		const compareWindow = (next: { events: Array<{id: string; updated_at: string}>; hasMore: boolean; includesChildren: boolean }) => {
+			window.clearTimeout(queued)
+			if (!active || appliedFiltersRef.current !== filters) return
+			if (pendingRef.current) {
+				queued = window.setTimeout(() => compareWindow(next), 150)
+				return
+			}
+			const current = payloadRef.current
+			if (!current || current.events.length > watchedCount) return
+			const sameRows = current.events.length === next.events.length && current.events.every((row, index) =>
+				row.id === next.events[index]?.id && row.updated_at === next.events[index]?.updated_at)
+			if (!sameRows || Boolean(current.nextCursor) !== next.hasMore || current.includesChildren !== next.includesChildren) {
+				void loadTimeline({ filters, silent: true, visibleCount: watchedCount })
+			}
 		}
+		const stop = watchTimelineWindow(coupleId, filters, JSON.parse(yearsKey) as number[], watchedCount, compareWindow,
+			error => console.warn('Falha na sincronização da timeline:', getErrorMessage(error)))
+		return () => { active = false; stop(); window.clearTimeout(queued) }
+	}, [coupleId, filters, hasPayload, watchedCount, yearsKey, loadTimeline])
 
-		return getTimelineBackgroundImages(payload.events)
-	}, [payload])
 
 	const relationshipDays = payload?.couple.relationship_started_at
 		? getRelationshipDays(payload.couple.relationship_started_at)
 		: null
 
-	useEffect(() => {
-		if (backgroundImages.length > 0 || timelineBackgroundImages.length === 0) {
-			return
-		}
-
-		setBackgroundImages(timelineBackgroundImages)
-	}, [backgroundImages.length, setBackgroundImages, timelineBackgroundImages])
 
 	return (
 		<Container size="lg">

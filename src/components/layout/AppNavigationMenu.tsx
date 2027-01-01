@@ -1,13 +1,13 @@
 import { notifications } from '@mantine/notifications'
-import { BookOpen, Menu as MenuIcon } from 'lucide-react'
+import { BookOpen, CalendarDays, Heart, House, Menu as MenuIcon, Plus, UserRound } from 'lucide-react'
 import { Button, Drawer } from '@mantine/core'
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/auth-context'
 import { signOut } from 'firebase/auth'
 import { firebaseAuth } from '../../lib/firebase/client'
-import { getUserTimelineTree } from '../../lib/timeline/queries'
-import type { TimelineTree } from '../../types/timeline'
+import { watchUserTimelineRoot } from '../../lib/timeline/queries'
+import './mobile-navigation.css'
 
 
 function AppMenuLogo() {
@@ -24,36 +24,25 @@ export function AppNavigationMenu() {
 	const location = useLocation()
 	const navigate = useNavigate()
 	const [menuOpen, setMenuOpen] = useState(false)
+	const [quickOpen, setQuickOpen] = useState(false)
 	const [timelineTreeState, setTimelineTreeState] = useState<{
 		userId: string
-		tree: TimelineTree | null
+		rootId: string | null
 	} | null>(null)
 
+	const userId = user?.id
 	useEffect(() => {
-		if (!user) {
-			return
-		}
-
-		let isMounted = true
-
-		getUserTimelineTree()
-			.then((tree) => {
-				if (isMounted) {
-					setTimelineTreeState({ userId: user.id, tree })
-				}
-			})
-			.catch(() => {
-				if (isMounted) {
-					setTimelineTreeState({ userId: user.id, tree: null })
-				}
-			})
-
-		return () => {
-			isMounted = false
-		}
-	}, [user])
+		if (!userId) return
+		let active = true
+		const unsubscribe = watchUserTimelineRoot(userId,
+			rootId => { if (active) setTimelineTreeState({ userId, rootId }) },
+			() => { if (active) setTimelineTreeState({ userId, rootId: null }) },
+		)
+		return () => { active = false; unsubscribe() }
+	}, [userId])
 
 	const handleLogout = useCallback(async () => {
+		if (!window.dispatchEvent(new Event('couple-timeline:before-signout', { cancelable: true }))) return
 		try {
 			await signOut(firebaseAuth)
 		} catch (error) {
@@ -68,12 +57,12 @@ export function AppNavigationMenu() {
 		navigate('/login')
 	}, [navigate])
 
-	const timelineTree = timelineTreeState && timelineTreeState.userId === user?.id
-		? timelineTreeState.tree
+	const rootId = timelineTreeState && timelineTreeState.userId === user?.id
+		? timelineTreeState.rootId
 		: null
 	const currentTimelinePath = location.pathname.match(/^\/timeline\/[^/]+/)?.[0]
-	const timelinePath = timelineTree?.root.id
-		? `/timeline/${timelineTree.root.id}`
+	const timelinePath = rootId
+		? `/timeline/${rootId}`
 		: currentTimelinePath ?? '/dashboard'
 
 	const menuItems = !user
@@ -84,6 +73,7 @@ export function AppNavigationMenu() {
 		: [
 			{ label: 'Início', link: '/dashboard' },
 			{ label: 'Linha do tempo', link: timelinePath },
+			{ label: 'Memórias', link: '/memorias' },
 			{ label: 'Calendário', link: '/calendario' },
 			{ label: 'Planos do mês', link: '/planos-do-mes' },
 			{ label: 'Metas do ano', link: '/metas-do-ano' },
@@ -115,6 +105,22 @@ export function AppNavigationMenu() {
 					</Button>
 				</div>
 			</header>
+			{user && <nav className="couple-mobile-nav" aria-label="Atalhos inferiores">
+				<Link to="/dashboard" aria-current={location.pathname === '/dashboard' ? 'page' : undefined}><House size={20}/><span>Início</span></Link>
+				<Link to="/memorias" aria-current={location.pathname === '/memorias' || location.pathname.startsWith('/timeline/') ? 'page' : undefined}><Heart size={20}/><span>Memórias</span></Link>
+				<button type="button" className="couple-mobile-create" onClick={() => setQuickOpen(true)} aria-expanded={quickOpen} aria-label="Criação rápida"><Plus size={23}/><span>Criar</span></button>
+				<Link to="/calendario" aria-current={location.pathname === '/calendario' ? 'page' : undefined}><CalendarDays size={20}/><span>Agenda</span></Link>
+				<Link to="/perfil" aria-current={location.pathname === '/perfil' ? 'page' : undefined}><UserRound size={20}/><span>Perfil</span></Link>
+			</nav>}
+			<Drawer opened={quickOpen && !!user} onClose={() => setQuickOpen(false)} position="bottom" title="O que vamos registrar?" size="auto" classNames={{ content: 'app-nav-drawer', title: 'app-nav-drawer-title' }}>
+				<nav className="app-nav-links" aria-label="Criação rápida">
+					{rootId && <Link to={`/timeline/${rootId}/novo-evento`} onClick={() => setQuickOpen(false)}>Nova memória</Link>}
+					<Link to="/metas-do-ano" onClick={() => setQuickOpen(false)}>Metas anuais</Link>
+					<Link to="/planos-do-mes" onClick={() => setQuickOpen(false)}>Planos do mês</Link>
+					<Link to="/calendario" onClick={() => setQuickOpen(false)}>Compromissos</Link>
+					<Link to="/futuro" onClick={() => setQuickOpen(false)}>Momentos futuros</Link>
+				</nav>
+			</Drawer>
 			<Drawer opened={menuOpen} onClose={() => setMenuOpen(false)} position="right" title="Navegação" size="sm" classNames={{ content: 'app-nav-drawer', title: 'app-nav-drawer-title' }}>
 				<nav className="app-nav-links" aria-label="Navegação principal">
 					{menuItems.map((item) => {

@@ -4,6 +4,7 @@ import {
 	Container,
 } from '@mantine/core'
 import { isFirebaseConfigured } from '../../lib/firebase/client'
+import { CalendarReminderMonitor } from '../planning/CalendarReminderMonitor'
 import { AppNavigationMenu } from './AppNavigationMenu'
 
 export function AppFrame({ children }: { children: React.ReactNode }) {
@@ -11,6 +12,7 @@ export function AppFrame({ children }: { children: React.ReactNode }) {
 		<Box className="app-shell">
 			<a className="skip-link" href="#conteudo">Pular para o conteúdo</a>
 			<AppNavigationMenu />
+			<CalendarReminderMonitor />
 
 			{!isFirebaseConfigured ? (
 				<Container size="lg" mt="md">

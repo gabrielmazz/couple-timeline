@@ -20,11 +20,9 @@ import { notifications } from '@mantine/notifications'
 import { CalendarHeart, HeartHandshake, Save, UserPlus, UserRound } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useAppBackground } from '../components/layout/AppBackgroundContext'
 import { addCoupleMemberByEmail } from '../lib/timeline/actions'
 import { updateRelationshipDetails, updateUserProfile } from '../lib/profile/actions'
 import { getProfilePageData } from '../lib/profile/queries'
-import { fetchTimelineBackgroundImages } from '../lib/timeline/queries'
 import { getErrorMessage } from '../lib/utils'
 import type { ProfilePageData } from '../types/profile'
 
@@ -37,7 +35,6 @@ function formatOptionalDate(value: string | null) {
 }
 
 export function ProfilePage() {
-  const { backgroundImages, loadCachedBackgroundImages } = useAppBackground()
   const [data, setData] = useState<ProfilePageData | null>(null)
   const [loading, setLoading] = useState(true)
   const [savingProfile, setSavingProfile] = useState(false)
@@ -76,16 +73,6 @@ export function ProfilePage() {
     return () => window.clearTimeout(timer)
   }, [loadProfile])
 
-  useEffect(() => {
-    if (!data?.tree || backgroundImages.length > 0) {
-      return
-    }
-
-    const cacheKey = `timeline-tree:${data.tree.root.id}`
-    const timelineIds = [data.tree.root.id, ...data.tree.children.map((timeline) => timeline.id)]
-
-    loadCachedBackgroundImages(cacheKey, () => fetchTimelineBackgroundImages(timelineIds))
-  }, [backgroundImages.length, data?.tree, loadCachedBackgroundImages])
 
   async function handleSaveProfile() {
     setSavingProfile(true)
