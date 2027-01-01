@@ -32,7 +32,6 @@ import {
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { reload, sendEmailVerification } from 'firebase/auth'
 import { Link } from 'react-router-dom'
-import { MonthOverview } from '../components/planning/MonthOverview'
 import { TimelineYearSelector, type TimelineSortOrder } from '../components/timeline/TimelineYearSelector'
 import { acceptInvite, createCouple, deleteChildTimeline, listPendingInvites, updateChildTimeline } from '../lib/timeline/actions'
 import { ensureProfile, getUserTimelineTree } from '../lib/timeline/queries'
@@ -413,7 +412,6 @@ export function DashboardPage() {
 					</Alert>
 				) : (
 					<Stack gap="lg">
-						<MonthOverview key={tree.root.id} tree={tree} />
 						{tree.children.length > 0 ? (
 							<TimelineYearSelector
 								years={availableYears}

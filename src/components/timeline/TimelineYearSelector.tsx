@@ -1,4 +1,4 @@
-import { Group, Select } from '@mantine/core'
+import { Select } from '@mantine/core'
 
 export type TimelineSortOrder = 'asc' | 'desc'
 
@@ -43,8 +43,10 @@ export function TimelineYearSelector({
 }: TimelineYearSelectorProps) {
 	if (years.length === 0) return null
 
+	const hasSortOrder = Boolean(showSortOrder && sortOrder && onSortOrderChange)
+
 	return (
-		<Group className={`timeline-filters${isPrivateTimeline ? ' timeline-filters-private' : ''}`} grow align="flex-end" gap="md">
+		<div className={`timeline-filters${isPrivateTimeline ? ' timeline-filters-private' : ''}${hasSortOrder ? ' timeline-filters-with-sort' : ''}`}>
 			<Select
 				label="Ano"
 				data={[
@@ -64,6 +66,7 @@ export function TimelineYearSelector({
 			/>
 			{showSortOrder && sortOrder && onSortOrderChange ? (
 				<Select
+					className="timeline-filter-sort"
 					label="Ordenar por data"
 					data={[
 						{ value: 'asc', label: 'Mais antigos primeiro' },
@@ -74,6 +77,6 @@ export function TimelineYearSelector({
 					allowDeselect={false}
 				/>
 			) : null}
-		</Group>
+		</div>
 	)
 }

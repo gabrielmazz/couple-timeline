@@ -1,9 +1,7 @@
 import { collection, getDocs, limit, orderBy, query, where } from 'firebase/firestore'
 import { firestore } from '../firebase/client'
-import { getGoalsRootId } from '../goals/actions'
 import { getCalendarEntryDate } from '../calendar/recurrence'
-import type { YearlyGoal } from '../goals/model'
-import type { CoupleCalendarEntry, CoupleMonthlyPlan, TimelineEvent } from '../../types/database'
+import type { CoupleCalendarEntry } from '../../types/database'
 
 export function localDate(date = new Date()) {
   return `${String(date.getFullYear()).padStart(4,'0')}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`
@@ -31,22 +29,4 @@ export async function fetchUpcomingEntries(rootId: string, now = new Date()) {
   ])
   const entries = [...new Map([...read<CoupleCalendarEntry>(dated), ...read<CoupleCalendarEntry>(recurring)].map(e => [e.id,e])).values()]
   return { entries: upcomingOccurrences(entries,now), truncated: dated.size===40 || recurring.size===40 }
-}
-export async function fetchMonthOverview(rootId: string, timelineIds: string[], now = new Date()) {
-  if (await getGoalsRootId() !== rootId) throw new Error('Sem acesso ao planejamento do casal.')
-  const monthStart = localDate(now).slice(0,7)+'-01'
-  const oldStart = `${now.getFullYear()-1}-${monthStart.slice(5)}`
-  const oldEnd = localDate(new Date(now.getFullYear()-1,now.getMonth()+1,1,12))
-  const [goals, plans, calendar, ...memories] = await Promise.all([
-    getDocs(query(collection(firestore,'couple_yearly_goals'),where('couple_id','==',rootId),where('year','==',now.getFullYear()),limit(51))),
-    getDocs(query(collection(firestore,'couple_monthly_plans'),where('couple_id','==',rootId),where('month_start','==',monthStart),limit(31))),
-    fetchUpcomingEntries(rootId,now),
-    ...[...new Set([rootId,...timelineIds])].slice(0,6).map(id => getDocs(query(collection(firestore,'timeline_events'),where('couple_id','==',id),where('event_date','>=',oldStart),where('event_date','<',oldEnd),orderBy('event_date'),limit(1)))),
-  ])
-  const memory = memories.flatMap(read<TimelineEvent>).sort((a,b) => a.event_date.localeCompare(b.event_date))[0] ?? null
-  return {
-    goals: read<YearlyGoal>(goals).slice(0,50), goalsTruncated:goals.size > 50,
-    plans: read<CoupleMonthlyPlan>(plans).slice(0,30), plansTruncated:plans.size > 30,
-    upcoming:calendar.entries, upcomingTruncated:calendar.truncated, memory,
-  }
 }

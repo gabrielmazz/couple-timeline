@@ -197,9 +197,26 @@ async function options(expected){
  await partnerPage.getByRole('button',{name:'Remover dos favoritos compartilhados',exact:true}).waitFor()
  console.log('PASS: retrospectiva, lugares, álbum e favorito compartilhado entre as duas contas.')
  await page.goto(base+'/dashboard')
- await page.getByRole('heading',{name:'Nosso mês',exact:true}).waitFor()
- assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
- console.log('PASS: dashboard Nosso mês e layout responsivo.')
+ await page.getByRole('heading',{name:'Principal',exact:true}).waitFor()
+ assert.equal(await page.getByRole('heading',{name:'Nosso mês',exact:true}).count(),0)
+ for(const width of [320,390,412,1280]){
+   await page.setViewportSize({width,height:900})
+   const filters=page.locator('.timeline-filters')
+   const boxes=await filters.locator('input:visible').evaluateAll(nodes=>nodes.map(n=>({width:n.getBoundingClientRect().width,height:n.getBoundingClientRect().height,x:n.getBoundingClientRect().x,y:n.getBoundingClientRect().y})))
+   const rootWidth=(await filters.boundingBox()).width
+   assert.equal(boxes.length,3)
+   for(const box of boxes){assert.ok(box.width>=115,`Campo estreito: ${width}: ${box.width}`);assert.ok(box.height>=32)}
+   if(width<=360) assert.ok(boxes.every(box=>Math.abs(box.width-rootWidth)<2))
+   else if(width<=760){assert.ok(Math.abs(boxes[0].width-boxes[1].width)<2);assert.ok(Math.abs(boxes[2].width-rootWidth)<2,JSON.stringify({width,rootWidth,boxes}));assert.ok(boxes[2].y>boxes[0].y)}
+   else assert.ok(boxes.every(box=>Math.abs(box.width-boxes[0].width)<2&&Math.abs(box.y-boxes[0].y)<2))
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1))
+ }
+ const year=page.getByRole('textbox',{name:'Ano',exact:true}).or(page.getByRole('combobox',{name:'Ano',exact:true}))
+ await year.click(); await page.getByRole('option',{name:'Todos os anos',exact:true}).click()
+ await page.getByRole('heading',{name:'Janeiro antigo',exact:true}).waitFor()
+ await page.goto(base+'/calendario')
+ await page.getByText('Lembretes neste aparelho',{exact:true}).waitFor()
+ console.log('PASS: dashboard exclusivo de timelines, filtros 320/390/412/1280, ano selecionável e lembretes no calendário.')
  console.log('PASS: metas compartilhadas entre duas contas, conclusão, reabertura e ano isolado.')
  console.log('PASS: filtros em 390/1280; mês/ano, mudança de data, reset, ausência de vínculos, vínculo legado preservado e destino salvo no Firestore.')
 })().catch(async e=>{console.error(e);if(page)console.error((await page.locator('body').innerText().catch(()=>'' )).slice(-1800));process.exitCode=1}).finally(async()=>{await browser?.close();await env?.cleanup();await deleteApp(app);server.close()})

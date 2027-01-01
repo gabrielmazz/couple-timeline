@@ -1,4 +1,5 @@
 import { PageHero, PageState, PageError } from '../components/planning/PlanningUI'
+import { CalendarTools } from '../components/planning/CalendarTools'
 import {
   Alert,
   Badge,
@@ -605,6 +606,7 @@ export function CalendarPage() {
               Não deixem passar
             </Title>
           </div>
+          <CalendarTools key={data.couple.id} entries={data.entries} />
           {upcomingItems.length > 0 ? (
             <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
               {upcomingItems.map((item) => (
