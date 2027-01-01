@@ -18,6 +18,7 @@ import { TruthOrDarePage } from './pages/TruthOrDarePage'
 
 const CoupleQuizPage = lazy(() => import('./pages/CoupleQuizPage').then(({ CoupleQuizPage: page }) => ({ default: page })))
 const RelationshipRulesPage = lazy(() => import('./pages/RelationshipRulesPage').then(({ RelationshipRulesPage: page }) => ({ default: page })))
+const YearlyGoalsPage = lazy(() => import('./pages/YearlyGoalsPage').then(({ YearlyGoalsPage: page }) => ({ default: page })))
 const MonthlyPlansPage = lazy(() => import('./pages/MonthlyPlansPage').then(({ MonthlyPlansPage: page }) => ({ default: page })))
 
 function PageLoading() {
@@ -77,6 +78,10 @@ export default function App() {
                 </Suspense>
               </ProtectedRoute>
             }
+          />
+          <Route
+            path="/metas-do-ano"
+            element={<ProtectedRoute><Suspense fallback={<PageLoading />}><YearlyGoalsPage /></Suspense></ProtectedRoute>}
           />
           <Route
             path="/nossas-regras"

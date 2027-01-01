@@ -1,0 +1,17 @@
+.yearly-goals-page .monthly-plans-hero h1 { max-width: 20ch; }
+.yearly-goals-page .yearly-goals-progress {
+  background: var(--app-panel-solid);
+  border-color: var(--app-border);
+}
+.yearly-goals-percent { color: var(--palette-peach); }
+.yearly-goals-metric { text-align: center; min-width: 0; padding: .75rem .2rem; border: 1px solid var(--app-border); border-radius: 8px; }
+.annual-goals-filters { display: flex; gap: .75rem; justify-content: space-between; flex-wrap: wrap; }
+.annual-goals-filters > :first-child { flex: 1 1 240px; max-width: 380px; }
+.yearly-goals-page .yearly-goal-card > .mantine-Stack-root { display: flex; }
+.yearly-goal-card h3, .yearly-goal-description { overflow-wrap: anywhere; }
+.yearly-goal-description { white-space: pre-wrap; }
+.yearly-goal-card[data-completed='true'] { border-color: color-mix(in srgb, var(--mantine-color-teal-5) 35%, var(--app-border)); }
+@media (max-width: 600px) {
+  .annual-goals-filters > * { width: 100%; max-width: none !important; }
+  .yearly-goals-page .yearly-goal-card .mantine-Button-root { min-height: 44px; }
+}
