@@ -70,6 +70,7 @@ Os testes de regras em `tests/firestore-rules.mjs` precisam do emulador Firestor
 - Autenticação Firebase com cadastro, login e recuperação dos usuários importados.
 - Dashboard com timeline principal e timelines vinculadas.
 - Convite para o parceiro com confirmação de e-mail e aceite.
+- Metas anuais compartilhadas, com categoria, mês previsto, busca, progresso e conclusão reversível. As metas ficam privadas mesmo em timelines públicas.
 - Eventos, fotos, comentários, reações, presentes, calendário e planos.
 - Timelines públicas ou privadas; permissões em Firestore e imagens privadas no Cloudflare R2.
 - Publicação do aplicativo no GitHub Pages.

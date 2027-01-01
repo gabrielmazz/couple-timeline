@@ -192,6 +192,39 @@ service cloud.firestore {
         && request.resource.data.updated_at == request.time;
       allow delete: if memberRoot(resource.data.couple_id);
     }
+    // Annual goals are private to the root couple, even if its timeline is public.
+    match /couple_yearly_goals/{id} {
+      function validGoal(data) {
+        return data.keys().hasAll(['id', 'couple_id', 'year', 'title', 'description', 'category', 'target_month',
+          'completed', 'completed_by', 'completed_at', 'created_by', 'created_at', 'updated_at'])
+          && data.keys().hasOnly(['id', 'couple_id', 'year', 'title', 'description', 'category', 'target_month',
+          'completed', 'completed_by', 'completed_at', 'created_by', 'created_at', 'updated_at'])
+          && data.id == id && smallString(data.couple_id, 100) && title(data)
+          && data.year is int && data.year >= 1900 && data.year <= 2200
+          && smallString(data.description, 2000)
+          && data.category in ['Relacionamento', 'Viagens', 'Saúde', 'Finanças', 'Casa', 'Fé', 'Estudos', 'Outros']
+          && (data.target_month == null || (data.target_month is int && data.target_month >= 1 && data.target_month <= 12))
+          && smallString(data.created_by, 128) && data.created_at is timestamp && data.updated_at is timestamp
+          && data.completed is bool
+          && (data.completed
+            ? smallString(data.completed_by, 128) && data.completed_at is timestamp
+            : data.completed_by == null && data.completed_at == null);
+      }
+      allow read: if memberRoot(resource.data.couple_id);
+      allow create: if signedIn() && validGoal(request.resource.data)
+        && memberRoot(request.resource.data.couple_id) && couple(request.resource.data.couple_id).parent_id == null
+        && request.resource.data.created_by == request.auth.uid && request.resource.data.completed == false
+        && request.resource.data.created_at == request.time && request.resource.data.updated_at == request.time;
+      allow update: if memberRoot(resource.data.couple_id) && validGoal(request.resource.data)
+        && unchanged(['id', 'couple_id', 'year', 'created_by', 'created_at'])
+        && request.resource.data.updated_at == request.time
+        && (request.resource.data.completed == resource.data.completed
+          ? unchanged(['completed_by', 'completed_at'])
+          : request.resource.data.diff(resource.data).affectedKeys().hasOnly(['completed', 'completed_by', 'completed_at', 'updated_at'])
+            && (!request.resource.data.completed
+              || (request.resource.data.completed_by == request.auth.uid && request.resource.data.completed_at == request.time)));
+      allow delete: if memberRoot(resource.data.couple_id);
+    }
     match /{kind}/{id} {
       allow read: if kind in ['couple_calendar_entries', 'future_moments', 'couple_monthly_plans'] && member(resource.data.couple_id);
       allow create: if kind in ['couple_calendar_entries', 'future_moments', 'couple_monthly_plans']
